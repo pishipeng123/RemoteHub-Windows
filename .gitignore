@@ -30,6 +30,10 @@ vault.ini
 .diag/
 .sshtest/
 
+# ---------- 发布辅助文件 ----------
+.release-notes-*.md
+.tmp-release.json
+
 # ---------- IDE / 编辑器 ----------
 .vs/
 .idea/
