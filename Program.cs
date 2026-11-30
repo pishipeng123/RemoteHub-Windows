@@ -940,6 +940,41 @@ namespace RemoteHub
                                       (wb == null ? "" : "（" + wb.Width + "×" + wb.Height + "）") +
                                       (embedded ? "  OK" : "  失败：没有嵌进标签页"));
                         if (!embedded) ok = false;
+
+                        // Default layout must put the Linux file rail BELOW the
+                        // terminal, and 「切换布局」 must still flip both ways
+                        // without blowing up SplitterDistance.
+                        SplitContainer sp = wb == null ? null : (SplitContainer)GetField(wb, "_split");
+                        bool below = sp != null && sp.Orientation == Orientation.Horizontal;
+                        sb.AppendLine("[3b] 默认布局 = " +
+                                      (sp == null ? "找不到分栏"
+                                       : (below ? "终端在上 / 文件在下" : "左右并排")) +
+                                      (below ? "  OK" : "  失败：默认应把文件放下方"));
+                        if (!below) ok = false;
+                        if (wb != null && sp != null)
+                        {
+                            bool flipped = false;
+                            try
+                            {
+                                MethodInfo tg = typeof(SshWorkbench).GetMethod("ToggleLayout",
+                                    BindingFlags.Instance | BindingFlags.NonPublic);
+                                tg.Invoke(wb, null);
+                                Application.DoEvents();
+                                bool left = sp.Orientation == Orientation.Vertical;
+                                tg.Invoke(wb, null);
+                                Application.DoEvents();
+                                bool back = sp.Orientation == Orientation.Horizontal;
+                                flipped = left && back;
+                                sb.AppendLine("[3c] 切换布局 文件在左 = " + left +
+                                              " · 切回下方 = " + back +
+                                              (flipped ? "  OK" : "  失败"));
+                            }
+                            catch (Exception ex)
+                            {
+                                sb.AppendLine("[3c] 切换布局异常：" + ex.Message);
+                            }
+                            if (!flipped) ok = false;
+                        }
                     }
 
                     bool alive = wb != null && WaitFor(delegate { return wb.IsAlive; }, 30000);

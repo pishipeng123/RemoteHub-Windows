@@ -8,12 +8,15 @@ namespace RemoteHub
     /// One window per Linux host. The interactive SSH terminal and the remote
     /// file list are visible at the same time - no tab / view switching:
     ///
-    ///   default   [ Linux files | terminal ]   (files on the left)
-    ///   toggled   [ terminal over Linux files ] (files along the bottom)
+    ///   default   [ terminal over Linux files ] (files along the bottom)
+    ///   toggled   [ Linux files | terminal ]    (files on the left)
     ///
-    /// The splitter is draggable, so the operator decides how much room the file
-    /// rail gets. Both halves share one ConnectionInfo, so no second login and
-    /// no second window is ever needed.
+    /// The file rail defaults to the bottom: a full-width row fits the three
+    /// columns (name / size / modified) without squeezing them, and the terminal
+    /// keeps the full window width for long command output. The splitter is
+    /// draggable, so the operator decides how much room the file rail gets.
+    /// Both halves share one ConnectionInfo, so no second login and no second
+    /// window is ever needed.
     /// </summary>
     internal sealed class SshWorkbench : Form
     {
@@ -26,7 +29,7 @@ namespace RemoteHub
         private readonly Label _status;
         private readonly RhButton _btnLayout, _btnReconnect, _btnFontUp, _btnFontDown;
         private bool _layingOut;
-        private bool _sideBySide = true;
+        private bool _sideBySide;
         // An embedded Form never raises Shown, so the shell is launched through
         // StartSession() which the tab host calls once the page has been laid out.
         private bool _started;
@@ -187,7 +190,7 @@ namespace RemoteHub
             LayoutHeader();
             ApplySplitLayout();
             if (!_term.IsHandleCreated) { try { _term.CreateControl(); } catch { } }
-            SetStatus("终端与 Linux 文件列表同屏  ·  文件拖入列表=上传，拖出=下载  ·  拖动分隔条可调宽度");
+            SetStatus("终端与 Linux 文件列表同屏  ·  文件拖入列表=上传，拖出=下载  ·  拖动分隔条可调大小");
             _term.Start(_c);
             _term.Focus();
             if (IsHandleCreated) BeginInvoke(new MethodInvoker(LoadFilesOnce));
@@ -256,7 +259,7 @@ namespace RemoteHub
         // Split layout
         // ==================================================================
 
-        /// <summary>Default: files left / terminal right. Toggled: files below.</summary>
+        /// <summary>Default: files below. Toggled: files on the left.</summary>
         private void ToggleLayout()
         {
             _sideBySide = !_sideBySide;
@@ -297,7 +300,20 @@ namespace RemoteHub
             Put(_split.Panel2, _sideBySide ? (Control)_term : (Control)_files);
 
             int span = _sideBySide ? _split.Width : _split.Height;
-            int wanted = _sideBySide ? 300 : Math.Max(200, span - 250);
+            int wanted;
+            if (_sideBySide)
+            {
+                wanted = 300;                     // fixed left rail
+            }
+            else
+            {
+                // Bottom rail: roughly 42% of the height, never below ~5 rows of
+                // files (the rail carries a title row, an address bar and a
+                // toolbar, so ~130px is chrome) and never so tall that the
+                // terminal is squeezed.
+                int rail = Math.Max(240, Math.Min(460, (int)(span * 0.42)));
+                wanted = span - _split.SplitterWidth - rail;
+            }
             int max = span - _split.SplitterWidth - _split.Panel2MinSize;
             if (max < _split.Panel1MinSize) max = _split.Panel1MinSize;
             wanted = Math.Max(_split.Panel1MinSize, Math.Min(wanted, max));
@@ -346,10 +362,10 @@ namespace RemoteHub
             _files.Focus();
         }
 
-        /// <summary>Restore the default side-by-side layout and focus the shell.</summary>
+        /// <summary>Restore the default layout (files below) and focus the shell.</summary>
         public void ShowTerminalView()
         {
-            if (!_sideBySide) { _sideBySide = true; ApplySplitLayout(); }
+            if (_sideBySide) { _sideBySide = false; ApplySplitLayout(); }
             _term.Focus();
         }
 
