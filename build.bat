@@ -44,7 +44,7 @@ echo Building RemoteHub %APPVER% ...
   /r:System.dll /r:System.Core.dll /r:System.Windows.Forms.dll ^
   /r:System.Drawing.dll /r:System.Xml.dll /r:System.Security.dll ^
   /out:RemoteHub.exe ^
-  AssemblyInfo.cs Program.cs UiTheme.cs NetProbe.cs Vault.cs LanScanDialog.cs SessionGrid.cs RdpHost.cs ConnectionStore.cs Dialogs.cs FileTransferDialog.cs SessionHistory.cs MainForm.cs
+  AssemblyInfo.cs Program.cs UiTheme.cs NetProbe.cs Vault.cs LanScanDialog.cs SessionGrid.cs RdpHost.cs ConnectionStore.cs Dialogs.cs FileTransferDialog.cs SessionHistory.cs SshBackend.cs SshFileManager.cs ConPty.cs VtTerminal.cs SshWorkbench.cs MainForm.cs
 
 if errorlevel 1 (
   echo.
@@ -53,8 +53,19 @@ if errorlevel 1 (
   exit /b 1
 )
 
+rem SSH_ASKPASS helper is kept as a fallback for systems without ConPTY.
+rem Built separately because the main program is /target:winexe and has no stdout.
+"%CSC%" /nologo /target:exe /platform:%PLATFORM% /optimize+ /codepage:65001 ^
+  /out:RemoteHubAskPass.exe AskPass.cs
+if errorlevel 1 (
+  echo.
+  echo [ERROR] Failed to build RemoteHubAskPass.exe.
+  if /i not "%~2"=="silent" pause
+  exit /b 1
+)
+
 echo.
-echo [OK] Built: %~dp0RemoteHub.exe
+echo [OK] Built: %~dp0RemoteHub.exe + RemoteHubAskPass.exe
 echo      Version %APPVER% with icon + manifest embedded.
 echo      Double-click it, or run:  RemoteHub.exe --selftest
 if /i not "%~2"=="silent" pause

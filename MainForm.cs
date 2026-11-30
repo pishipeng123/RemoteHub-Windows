@@ -16,6 +16,10 @@ namespace RemoteHub
         {
             public ConnectionInfo Info;
             public RdpHost Host;
+            // Non-null for Linux tabs: the same window hosts RDP desktops and
+            // SSH workbenches (terminal + file rail) side by side in one tab strip.
+            public SshWorkbench Ssh;
+            public bool IsSsh { get { return Ssh != null; } }
             public Panel Banner;
             public Panel Veil;
             public bool Notified;
@@ -38,6 +42,8 @@ namespace RemoteHub
         private readonly List<string> _menuTitles = new List<string>();
         private readonly List<ContextMenuStrip> _menuPopups = new List<ContextMenuStrip>();
         private int _menuHover = -1;
+        private int _menuOpen = -1;
+        private bool _menuArmed = true;
         private ToolTip _tip;
         private RhButton _btnTheme, _btnHelp, _btnMore;
         private CapButton _btnMin, _btnMax, _btnClose;
@@ -54,7 +60,7 @@ namespace RemoteHub
         private RhButton _btnQuick;
         private readonly Dictionary<string, ProbeState> _probe =
             new Dictionary<string, ProbeState>(StringComparer.OrdinalIgnoreCase);
-        private Timer _probeTimer, _idleTimer;
+        private Timer _probeTimer, _idleTimer, _moreHoverTimer, _menuSwitchTimer;
         private int _probeGeneration, _probeOnline;
         private SessionGrid _grid;
         private bool _gridMode;
@@ -72,7 +78,6 @@ namespace RemoteHub
 
         private RhTabControl _tabs;
         private Panel _welcome;
-        private int _welcomeTop;
         private int _hoverTab = -1;     // pill whose "×" is under the cursor
         private int _hoverBody = -1;    // pill body under the cursor
         private bool _hoverAdd;         // the "+" button under the cursor
@@ -160,6 +165,12 @@ namespace RemoteHub
             _idleTimer.Tick += IdleTimer_Tick;
             _idleTimer.Start();
 
+            // A shown ContextMenuStrip captures the mouse, so _menuBar no longer
+            // receives MouseMove. Poll the cursor while a menu is open to support
+            // sliding between titles, the way a native menu bar switches menus.
+            _menuSwitchTimer = new Timer { Interval = 80 };
+            _menuSwitchTimer.Tick += MenuSwitchTimer_Tick;
+
             bool preview = Environment.GetEnvironmentVariable("RH_PREVIEW") == "1";
             bool forceLock = Environment.GetEnvironmentVariable("RH_FORCE_LOCK") == "1";
             if ((_vault.Enabled && !preview) || forceLock)
@@ -205,9 +216,9 @@ namespace RemoteHub
 
             this.Shown += delegate
             {
-                // Navigation column is intentionally slim (was 252): 208px still fits
-                // the search field, two-line host rows and the bottom action button.
-                try { split.SplitterDistance = 208; } catch { }
+                // Navigation column matches the design spec: 220px gives two-line
+                // host rows and the search field comfortable breathing room.
+                try { split.SplitterDistance = 220; } catch { }
                 LayoutHeader();
                 LayoutSidebar();
                 LayoutWelcome();
@@ -216,7 +227,7 @@ namespace RemoteHub
 
         private void BuildHeader()
         {
-            _header = new Panel { Dock = DockStyle.Top, Height = 42, BackColor = Ui.TopBar, Tag = "topbar" };
+            _header = new Panel { Dock = DockStyle.Top, Height = 36, BackColor = Ui.TopBar, Tag = "topbar" };
             _header.Paint += TitleBar_Paint;
             _header.MouseDown += TitleBar_MouseDown;
             _header.DoubleClick += delegate { ToggleMaximize(); };
@@ -250,7 +261,7 @@ namespace RemoteHub
             // The four-level top area (brand strip + menu bar + toolbar) is folded into a
             // painted title bar plus one command bar; every menu command lives in _moreMenu.
 
-            _toolBar = new Panel { Dock = DockStyle.Top, Height = 32, BackColor = Ui.Card, Tag = "card" };
+            _toolBar = new Panel { Dock = DockStyle.Top, Height = 44, BackColor = Ui.Card, Tag = "card" };
             _toolBar.Paint += CommandBar_Paint;
 
             // Classic icon toolbar: no captions under the icons, the command name
@@ -272,13 +283,23 @@ namespace RemoteHub
             _badge.Visible = false;          // live counters live in the status bar
             _toolBar.Controls.Add(_badge);
 
-            _btnMore = new RhButton { Text = "", Icon = UiIcon.More, Kind = RhButtonKind.Chip, Size = new Size(30, 28) };
-            _btnMore.Click += delegate { ShowRecentMenu(); };
+            _btnMore = new RhButton { Text = "", Icon = UiIcon.More, Kind = RhButtonKind.Chip, Size = new Size(30, 30) };
+            _btnMore.Click += delegate { ShowRecentMenuNow(); };
+            // Hover opens after a short dwell so a mouse merely crossing the toolbar
+            // doesn't pop the recent list; leaving cancels the pending open.
+            _moreHoverTimer = new Timer { Interval = 220 };
+            _moreHoverTimer.Tick += delegate
+            {
+                _moreHoverTimer.Stop();
+                if (_btnMore.Visible) ShowRecentMenuNow();
+            };
+            _btnMore.MouseEnter += delegate { if (_moreMenu == null || !_moreMenu.Visible) _moreHoverTimer.Start(); };
+            _btnMore.MouseLeave += delegate { _moreHoverTimer.Stop(); };
             _toolBar.Controls.Add(_btnMore);
 
             // Quick connect: type an IP / host name and press Enter, no address book
             // entry required. Sits at the right end of the command bar.
-            _quickWrap = new Panel { Size = new Size(210, 26), Tag = "fieldwrap", BackColor = Ui.Field };
+            _quickWrap = new Panel { Size = new Size(190, 28), Tag = "fieldwrap", BackColor = Ui.Field };
             _quickWrap.Paint += QuickWrap_Paint;
             _quick = new TextBox
             {
@@ -308,20 +329,22 @@ namespace RemoteHub
             {
                 Text = "连接",
                 Icon = UiIcon.Play,
-                Kind = RhButtonKind.Chip,
-                Size = new Size(52, 22),
-                Location = new Point(148, 2)
+                Kind = RhButtonKind.Primary,
+                Size = new Size(68, 28),
+                Location = new Point(0, 8)
             };
             _btnQuick.Click += delegate { QuickConnect(); };
             _quickWrap.Controls.Add(_quick);
-            _quickWrap.Controls.Add(_btnQuick);
             _quickWrap.Resize += delegate
             {
-                _quick.Width = Math.Max(40, _quickWrap.Width - 66);
-                _btnQuick.Left = Math.Max(40, _quickWrap.Width - 56);
+                _quick.Width = Math.Max(40, _quickWrap.Width - 16);
                 Ui.RoundRegion(_quickWrap, Ui.Radius);
             };
             _toolBar.Controls.Add(_quickWrap);
+            // The connect action is a separate primary button, not a segment of the
+            // input field - see the design spec. Keeping it inside the rounded field
+            // makes the text box and button read as one cramped control.
+            _toolBar.Controls.Add(_btnQuick);
             Ui.RoundRegion(_quickWrap, Ui.Radius);
 
             BuildMenuBar();
@@ -361,7 +384,7 @@ namespace RemoteHub
             _menuBar = new Panel { Dock = DockStyle.Top, Height = 26, BackColor = Ui.Card, Tag = "card" };
             _menuBar.Paint += MenuBar_Paint;
             _menuBar.MouseMove += MenuBar_MouseMove;
-            _menuBar.MouseLeave += delegate { _menuHover = -1; _menuBar.Invalidate(); };
+            _menuBar.MouseLeave += MenuBar_MouseLeave;
             _menuBar.MouseDown += MenuBar_MouseDown;
 
             ContextMenuStrip file = NewMenu();
@@ -403,6 +426,7 @@ namespace RemoteHub
             AddItem(tools, "立即重新探测在线状态", delegate { StartProbe(true); });
             AddSep(tools);
             AddItem(tools, "文件共享 / 传输", delegate { ShowFileTransfer(); });
+            AddItem(tools, "SSH 标签（终端 + 文件同屏）...", delegate { OpenSshPicker(); });
             AddItem(tools, "发送 Ctrl+Alt+Del（安全键）", delegate { SendSecureKey(); });
             AddSep(tools);
             AddItem(tools, "批量连接整个分组", delegate { BatchConnectGroup(); });
@@ -423,6 +447,40 @@ namespace RemoteHub
             _menuTitles.Add("视图"); _menuPopups.Add(view);
             _menuTitles.Add("工具"); _menuPopups.Add(tools);
             _menuTitles.Add("帮助"); _menuPopups.Add(help);
+            // Reset the open/hover state whenever a popup closes (item picked, Esc,
+            // or a click elsewhere) so hover behaviour starts clean next time.
+            foreach (ContextMenuStrip m in _menuPopups) m.Closed += MenuPopup_Closed;
+        }
+
+        private void MenuPopup_Closed(object sender, EventArgs e)
+        {
+            _menuOpen = -1;
+            _menuSwitchTimer.Stop();
+            _menuArmed = false;   // require the pointer to leave before re-opening
+            _menuHover = -1;
+            _menuBar.Invalidate();
+        }
+
+        private void MenuSwitchTimer_Tick(object sender, EventArgs e)
+        {
+            if (_menuOpen < 0) { _menuSwitchTimer.Stop(); return; }
+            Point local = _menuBar.PointToClient(Cursor.Position);
+            // Only switch while the pointer is back on the menu-bar strip itself.
+            // Down inside the popup it belongs to the dropdown, so leave it alone.
+            if (local.Y < 0 || local.Y >= _menuBar.Height) return;
+            int hovered = MenuIndexAt(local.X);
+            if (hovered < 0 || hovered == _menuOpen) return;
+            try { _menuPopups[_menuOpen].Close(); } catch { }
+            _menuOpen = -1;
+            OpenMenu(hovered);
+        }
+
+        private void MenuBar_MouseLeave(object sender, EventArgs e)
+        {
+            _menuArmed = true;    // re-arm only after the pointer has left the bar
+            // Keep the active title highlighted while its menu is open: the pointer
+            // has only moved down into the popup, the command is still pending.
+            if (_menuOpen < 0) { _menuHover = -1; _menuBar.Invalidate(); }
         }
 
         private int MenuTitleWidth(int i)
@@ -479,22 +537,54 @@ namespace RemoteHub
         {
             int idx = MenuIndexAt(e.Location.X);
             if (idx != _menuHover) { _menuHover = idx; _menuBar.Invalidate(); }
+            // When a menu is open it captures the mouse; switching between titles is
+            // handled by _menuSwitchTimer polling the cursor instead.
+            if (idx < 0 || _menuOpen >= 0 || !_menuArmed) return;
+            OpenMenu(idx);
         }
 
         private void MenuBar_MouseDown(object sender, MouseEventArgs e)
         {
             int idx = MenuIndexAt(e.Location.X);
             if (idx < 0) return;
+            if (_menuOpen == idx)
+            {
+                // Clicking the open title toggles it shut.
+                try { _menuPopups[idx].Close(); } catch { }
+                return;
+            }
+            if (_menuOpen >= 0) { try { _menuPopups[_menuOpen].Close(); } catch { } _menuOpen = -1; }
+            OpenMenu(idx);
+        }
+
+        /// <summary>Opens a menu anchored under its title, tracking it for hover switching.</summary>
+        private void OpenMenu(int idx)
+        {
+            if (idx < 0 || idx >= _menuPopups.Count) return;
+            _menuOpen = idx;
             _menuHover = idx;
+            _menuArmed = false;   // don't re-open until the pointer leaves the bar
             _menuBar.Invalidate();
             _menuPopups[idx].Show(_menuBar, new Point(MenuTitleStart(idx), _menuBar.Height));
+            _menuSwitchTimer.Start();
         }
 
         /// <summary>Overflow button: recent sessions, one click to reconnect.</summary>
-        private void ShowRecentMenu()
+        private void ShowRecentMenuNow()
         {
+            if (_moreMenu != null && _moreMenu.Visible)
+            {
+                try { _moreMenu.Close(); } catch { }
+                return;
+            }
             if (_moreMenu != null) { try { _moreMenu.Dispose(); } catch { } }
             _moreMenu = NewMenu();
+            _moreMenu.Closed += delegate
+            {
+                _moreHoverTimer.Stop();
+                if (_moreMenu != null) { try { _moreMenu.Dispose(); } catch { } }
+                _moreMenu = null;
+            };
             List<SessionRecord> rows = RecentRows(8);
             if (rows.Count == 0)
             {
@@ -677,7 +767,7 @@ namespace RemoteHub
 
         private enum CapGlyph { Minimize, Maximize, Restore, Close }
 
-        /// <summary>Flat caption button: 36x42 hover surface, glyph drawn with pen strokes.</summary>
+        /// <summary>Flat caption button: 36x36 hover surface, glyph drawn with pen strokes.</summary>
         private sealed class CapButton : Control
         {
             private bool _hover;
@@ -690,7 +780,7 @@ namespace RemoteHub
                 _glyph = glyph;
                 SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                          ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
-                Size = new Size(36, 42);
+                Size = new Size(36, 36);
                 Cursor = Cursors.Default;
             }
 
@@ -740,17 +830,17 @@ namespace RemoteHub
             // action moves to the bottom of the navigation column.
             _sideHead = new Panel { Dock = DockStyle.Top, Height = 0, Visible = false, Tag = "sidehead", BackColor = Ui.Sidebar };
 
-            _searchWrap = new Panel { Dock = DockStyle.Top, Height = 50, Tag = "sidepanel", BackColor = Ui.Sidebar };
+            _searchWrap = new Panel { Dock = DockStyle.Top, Height = 48, Tag = "sidepanel", BackColor = Ui.Sidebar };
             _searchBox = new Panel { Tag = "plain", BackColor = Ui.Sidebar };
             _searchBox.Paint += SearchBox_Paint;
-            _searchBox.SetBounds(11, 10, 240, 32);
+            _searchBox.SetBounds(11, 10, 240, 28);
             _search = new TextBox
             {
                 BorderStyle = BorderStyle.None,
                 BackColor = Ui.SidebarField,
                 ForeColor = Ui.SidebarText,
                 Font = Ui.NewF(9F),
-                Location = new Point(32, 8),
+                Location = new Point(32, 5),
                 Size = new Size(196, 18),
                 Tag = "sidefield"
             };
@@ -764,15 +854,15 @@ namespace RemoteHub
             _searchWrap.Controls.Add(_searchBox);
             _searchWrap.Resize += delegate { LayoutSidebar(); };
 
-            _sideFoot = new Panel { Dock = DockStyle.Bottom, Height = 74, Tag = "sidefoot", BackColor = Ui.Sidebar };
+            _sideFoot = new Panel { Dock = DockStyle.Bottom, Height = 44, Tag = "sidefoot", BackColor = Ui.Sidebar };
             _sideFoot.Paint += SideFoot_Paint;
             _btnSideImport = new RhButton
             {
                 Text = "新建主机",
                 Icon = UiIcon.Plus,
                 Kind = RhButtonKind.Subtle,
-                Size = new Size(206, 30),
-                Location = new Point(11, 10)
+                Size = new Size(198, 30),
+                Location = new Point(11, 7)
             };
             _btnSideImport.Click += delegate { NewConnection(); };
             _sideCount = new Label
@@ -785,6 +875,9 @@ namespace RemoteHub
                 BackColor = Color.Transparent,
                 Tag = "sidemuted"
             };
+            // Host totals already live in the status bar; the navigation footer keeps
+            // only the single "new host" action, as in the design spec.
+            _sideCount.Visible = false;
             _sideFoot.Controls.Add(_btnSideImport);
             _sideFoot.Controls.Add(_sideCount);
             _sideFoot.Resize += delegate { LayoutSidebar(); };
@@ -801,7 +894,7 @@ namespace RemoteHub
                 HideSelection = false,
                 FullRowSelect = true,
                 Indent = 16,
-                ItemHeight = 44,
+                ItemHeight = 42,
                 Font = Ui.NewF(9F),
                 ShowNodeToolTips = true,
                 Tag = "tree"
@@ -864,7 +957,16 @@ namespace RemoteHub
                 Tag = "tabs"
             };
             _tabs.PaintStrip = Tabs_PaintStrip;
-            _tabs.SelectedIndexChanged += delegate { SyncUi(); ScheduleFit(); InvalidateStrip(); };
+            _tabs.SelectedIndexChanged += delegate
+            {
+                SyncUi();
+                ScheduleFit();
+                InvalidateStrip();
+                // Switching to a Linux tab should put the caret in its shell,
+                // otherwise the first keystrokes go nowhere.
+                Session cur = CurrentSession();
+                if (cur != null && cur.Ssh != null) cur.Ssh.FocusTerminal();
+            };
             _tabs.Resize += delegate { ScheduleFit(); InvalidateStrip(); };
             _tabs.MouseDown += Tabs_MouseDown;
             _tabs.MouseMove += delegate(object s, MouseEventArgs e)
@@ -916,7 +1018,7 @@ namespace RemoteHub
                 Text = "就绪",
                 Location = new Point(28, 3),
                 Size = new Size(600, 22),
-                Font = Ui.NewF(9F),
+                Font = Ui.NewF(8.5F),
                 ForeColor = Ui.Text,
                 BackColor = Color.Transparent,
                 TextAlign = ContentAlignment.MiddleLeft,
@@ -941,8 +1043,8 @@ namespace RemoteHub
             _btnMin.Location = new Point(_btnMax.Left - _btnMin.Width, 0);
             // The theme and help buttons sit directly next to the window buttons with
             // a single separator between the two groups.
-            _btnHelp.Location = new Point(_btnMin.Left - _btnHelp.Width - 8, 6);
-            _btnTheme.Location = new Point(_btnHelp.Left - _btnTheme.Width, 6);
+            _btnHelp.Location = new Point(_btnMin.Left - _btnHelp.Width - 8, 3);
+            _btnTheme.Location = new Point(_btnHelp.Left - _btnTheme.Width, 3);
             _header.Invalidate();
             LayoutToolbar();
         }
@@ -955,20 +1057,23 @@ namespace RemoteHub
             for (int i = 0; i < _toolButtons.Count; i++)
             {
                 RhButton b = _toolButtons[i];
-                b.Location = new Point(x, 2);
+                b.Location = new Point(x, 7);
                 x += b.Width;
                 if (_sepFlags[i]) { _seps.Add(x + 6); x += 16; }
             }
-            // Right cluster: overflow menu, then the quick-connect field.
+            // Right cluster: overflow menu, primary connect button, then the input
+            // field. Each is a separate control with an 8px gap, per the design spec.
             int right = _toolBar.Width - 6;
-            _btnMore.Location = new Point(right - _btnMore.Width, 2);
+            _btnMore.Location = new Point(right - _btnMore.Width, 7);
             _btnMore.Visible = _btnMore.Left > x + 4;
-            if (_quickWrap != null)
+            if (_quickWrap != null && _btnQuick != null)
             {
-                int room = _btnMore.Left - x - 14;
-                int qw = Math.Max(140, Math.Min(220, room));
-                _quickWrap.SetBounds(_btnMore.Left - qw - 8, 3, qw, 26);
-                _quickWrap.Visible = _btnMore.Visible && _quickWrap.Left > x + 6;
+                int room = _btnMore.Left - x - 92;
+                int qw = Math.Max(140, Math.Min(190, room));
+                _btnQuick.Location = new Point(_btnMore.Left - _btnQuick.Width - 8, 8);
+                _quickWrap.SetBounds(_btnQuick.Left - qw - 8, 8, qw, 28);
+                _btnQuick.Visible = _btnMore.Visible && _btnQuick.Left > x + 6;
+                _quickWrap.Visible = _btnQuick.Visible && _quickWrap.Left > x + 6;
             }
             _toolBar.Invalidate();
         }
@@ -977,19 +1082,17 @@ namespace RemoteHub
         {
             if (_searchWrap != null && _searchBox != null)
             {
-                _searchBox.SetBounds(11, 10, Math.Max(80, _searchWrap.Width - 22), 32);
-                _search.SetBounds(32, 8, Math.Max(40, _searchBox.Width - 43), 18);
+                _searchBox.SetBounds(11, 10, Math.Max(80, _searchWrap.Width - 22), 28);
+                _search.SetBounds(32, 5, Math.Max(40, _searchBox.Width - 43), 18);
                 Ui.RoundRegion(_searchBox, Ui.Radius);
             }
             if (_sideFoot != null && _btnSideImport != null)
-                _btnSideImport.SetBounds(11, 10, Math.Max(60, _sideFoot.Width - 22), 30);
+                _btnSideImport.SetBounds(11, 7, Math.Max(60, _sideFoot.Width - 22), 30);
         }
 
         private void LayoutWelcome()
         {
-            if (_welcome == null) return;
-            _welcomeTop = Math.Max(24, (_welcome.Height - 40) / 2);
-            _welcome.Invalidate();
+            if (_welcome != null) _welcome.Invalidate();
         }
 
         // ==================== painting ====================
@@ -1003,7 +1106,7 @@ namespace RemoteHub
 
             // One tile only. The glyph is drawn separately so the mark does not end up
             // as a coloured square inside a coloured square.
-            Rectangle mark = new Rectangle(14, 11, 20, 20);
+            Rectangle mark = new Rectangle(14, 8, 20, 20);
             using (SolidBrush b = new SolidBrush(Ui.Accent)) Ui.FillRound(g, b, mark, Ui.Radius);
             Ui.DrawLogoMark(g, new Rectangle(mark.X + 2, mark.Y + 2, 16, 16), Color.White);
 
@@ -1016,7 +1119,7 @@ namespace RemoteHub
             {
                 int sepX = _btnTheme.Left - 12;
                 using (Pen sep = new Pen(Ui.BorderSoft))
-                    g.DrawLine(sep, sepX, 12, sepX, _header.Height - 13);
+                    g.DrawLine(sep, sepX, 9, sepX, _header.Height - 9);
             }
 
             using (Pen p = new Pen(Ui.Border)) g.DrawLine(p, 0, _header.Height - 1, _header.Width, _header.Height - 1);
@@ -1052,7 +1155,7 @@ namespace RemoteHub
             Rectangle r = new Rectangle(0, 0, _searchBox.Width - 1, _searchBox.Height - 1);
             using (SolidBrush b = new SolidBrush(Ui.SidebarField)) Ui.FillRound(g, b, r, Ui.Radius);
             using (Pen p = new Pen(Ui.SidebarBorder)) Ui.DrawRound(g, p, r, Ui.Radius);
-            Ui.DrawIcon(g, UiIcon.Search, new Rectangle(8, 9, 15, 15), Ui.SidebarMuted);
+            Ui.DrawIcon(g, UiIcon.Search, new Rectangle(8, 7, 14, 14), Ui.SidebarMuted);
         }
 
         private void QuickWrap_Paint(object sender, PaintEventArgs e)
@@ -1074,7 +1177,7 @@ namespace RemoteHub
             Graphics g = e.Graphics;
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             using (Pen p = new Pen(Ui.Border)) g.DrawLine(p, 0, 0, _statusBar.Width, 0);
-            using (SolidBrush d = new SolidBrush(_statusDot)) g.FillEllipse(d, 12, 10, 8, 8);
+            using (SolidBrush d = new SolidBrush(_statusDot)) g.FillEllipse(d, 12, 10, 7, 7);
 
             // The four counters are drawn as separate panes at the right hand end.
             // A single string joined by dots reads like a dashboard summary; discrete
@@ -1086,7 +1189,7 @@ namespace RemoteHub
             int total = 0;
             for (int i = 0; i < count; i++)
             {
-                widths[i] = TextRenderer.MeasureText(_statusPanes[i], Ui.F(9F)).Width + 22;
+                widths[i] = TextRenderer.MeasureText(_statusPanes[i], Ui.F(8.5F)).Width + 24;
                 total += widths[i];
             }
             int x = _statusBar.Width - 12 - total;
@@ -1098,7 +1201,7 @@ namespace RemoteHub
                     using (Pen sep = new Pen(Ui.Border))
                         g.DrawLine(sep, x, 6, x, _statusBar.Height - 7);
                 Rectangle pane = new Rectangle(x, 0, widths[i], _statusBar.Height);
-                TextRenderer.DrawText(g, _statusPanes[i], Ui.F(9F), pane, Ui.TextMuted,
+                TextRenderer.DrawText(g, _statusPanes[i], Ui.F(8.5F), pane, Ui.TextMuted,
                     TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                 x += widths[i];
             }
@@ -1119,15 +1222,17 @@ namespace RemoteHub
             ConnectionInfo c = e.Node.Tag as ConnectionInfo;
             bool isGroup = c == null;
 
-            Rectangle pill = new Rectangle(7, row.Top + 2, Math.Max(24, row.Width - 14), rowH - 4);
             if (selected || hovered)
             {
+                // The design calls for a quiet full-row wash with a 3px accent bar
+                // anchored to the very left edge - not an inset pill with a marker
+                // floating somewhere inside it.
+                Rectangle wash = new Rectangle(0, row.Top + 1, row.Width, rowH - 2);
                 using (SolidBrush b = new SolidBrush(selected ? Ui.SidebarSelected : Ui.SidebarHover))
-                    Ui.FillRound(g, b, pill, Ui.Radius);
-                // Selected marker: short rounded bar, not a full-height stripe.
+                    Ui.FillRound(g, b, wash, Ui.Radius);
                 if (selected)
-                    using (SolidBrush a = new SolidBrush(Ui.SidebarActiveText))
-                        Ui.FillRound(g, a, new Rectangle(pill.Left + 4, pill.Top + (pill.Height - 22) / 2, 3, 22), 2);
+                    using (SolidBrush a = new SolidBrush(Ui.Accent))
+                        g.FillRectangle(a, 0, row.Top + 8, 3, rowH - 16);
             }
 
             int indent = 13 + e.Node.Level * 16;
@@ -1205,7 +1310,8 @@ namespace RemoteHub
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
                 TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
 
-            string sub = c.Address + (string.IsNullOrEmpty(c.UserName) ? "" : " · " + c.UserName);
+            string sub = (c.IsSsh ? "SSH · " : "") + c.Address +
+                (string.IsNullOrEmpty(c.UserName) ? "" : " · " + c.UserName);
             TextRenderer.DrawText(g, sub, Ui.F(8.5F),
                 new Rectangle(textX, nameTop + nameH + 2, textW, 15),
                 Ui.SidebarMuted,
@@ -1222,9 +1328,12 @@ namespace RemoteHub
         {
             if (c == null) return ProbeState.Unknown;
             foreach (Session s in _sessions.Values)
-                if (s.Host != null && !s.Host.IsDisposed && s.Host.IsOnline &&
-                    s.Info != null && s.Info.Address == c.Address)
-                    return ProbeState.Online;
+            {
+                if (s.Info == null || s.Info.Address != c.Address) continue;
+                // A live SSH shell is just as "online" as a connected RDP session.
+                if (s.Ssh != null && s.Ssh.IsAlive) return ProbeState.Online;
+                if (s.Host != null && !s.Host.IsDisposed && s.Host.IsOnline) return ProbeState.Online;
+            }
             ProbeState st;
             lock (_probe)
                 if (!_probe.TryGetValue(c.Address, out st)) st = ProbeState.Unknown;
@@ -1335,8 +1444,13 @@ namespace RemoteHub
             }
 
             Session s;
-            bool online = _sessions.TryGetValue(page, out s) && s.Host != null &&
-                          !s.Host.IsDisposed && s.Host.IsOnline;
+            bool has = _sessions.TryGetValue(page, out s);
+            bool ssh = has && s.Ssh != null;
+            // RDP: online = the ActiveX control reports a connected session.
+            // SSH:  online = the ssh.exe shell inside the tab is still running.
+            bool online = has && (ssh
+                ? s.Ssh.IsAlive
+                : (s.Host != null && !s.Host.IsDisposed && s.Host.IsOnline));
             bool showClose = active || bodyHot || closeHot;
 
             // Dot + title form one group, centred in the pill. Short host names then look
@@ -1348,7 +1462,9 @@ namespace RemoteHub
             int room = chip.Width - 12 - 24;
             int gx = chip.Left + 12 + Math.Max(0, (room - groupW) / 2);
 
-            using (SolidBrush db = new SolidBrush(online ? Ui.Success : (active ? Ui.Accent : Ui.TextMuted)))
+            // Green = live desktop, accent = live Linux shell, grey = nothing open.
+            Color dotColor = online ? (ssh ? Ui.Accent : Ui.Success) : Ui.TextMuted;
+            using (SolidBrush db = new SolidBrush(dotColor))
                 g.FillEllipse(db, gx, chip.Top + chip.Height / 2 - 3, 6, 6);
 
             int textLeft = gx + 12;
@@ -1412,11 +1528,25 @@ namespace RemoteHub
             // page. An empty workspace with one line of guidance is what real software
             // shows when there is nothing to display.
             Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+            const int glyphSize = 46;
+            const int gap = 12;
+            const int textH = 22;
             int cx = _welcome.Width / 2;
-            int top = _welcomeTop;
+            int top = Math.Max(24, (_welcome.Height - glyphSize - gap - textH) / 2);
+            Rectangle glyph = new Rectangle(cx - glyphSize / 2, top, glyphSize, glyphSize);
+
+            using (Pen dash = new Pen(Ui.Border, 1f))
+            {
+                dash.DashStyle = DashStyle.Dash;
+                Ui.DrawRound(g, dash, glyph, 8);
+            }
+            Ui.DrawIcon(g, UiIcon.Monitor, new Rectangle(cx - 12, glyph.Top + 11, 24, 24), Ui.TextMuted, 1.4f);
+
             TextRenderer.DrawText(g, "双击左侧主机即可连接", Ui.F(9F),
-                new Rectangle(cx - 300, top, 600, 22), Ui.TextMuted,
+                new Rectangle(cx - 300, glyph.Bottom + gap, 600, textH), Ui.TextMuted,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
 
@@ -1561,7 +1691,8 @@ namespace RemoteHub
                 {
                     TreeNode n = new TreeNode(c.Name);
                     n.Tag = c;
-                    n.ToolTipText = "主机: " + c.Address + "\r\n用户: " + c.UserName +
+                    n.ToolTipText = "协议: " + (c.IsSsh ? "SSH（终端 + 文件列表同屏）" : "RDP（远程桌面）") +
+                        "\r\n主机: " + c.Address + "\r\n用户: " + c.UserName +
                         "\r\n分组: " + c.DisplayGroup +
                         (string.IsNullOrEmpty(c.Notes) ? "" : "\r\n备注: " + c.Notes);
                     groupNode.Nodes.Add(n);
@@ -1727,8 +1858,100 @@ namespace RemoteHub
 
         // ==================== sessions ====================
 
+        /// <summary>
+        /// Open a Linux host as a tab in this window - terminal and file rail on
+        /// one screen, same tab strip as the RDP desktops. No second window.
+        /// </summary>
+        private void OpenSshManager(ConnectionInfo c)
+        {
+            if (!SshBackend.IsAvailable)
+            {
+                MessageBox.Show(this, SshBackend.MissingMessage, "SSH 不可用",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (c == null) return;
+
+            // One tab per host target: clicking the same Linux host again just
+            // brings its tab forward instead of stacking duplicate shells.
+            string target = c.SshTarget;
+            foreach (KeyValuePair<TabPage, Session> kv in _sessions)
+            {
+                Session open = kv.Value;
+                if (open == null || open.Ssh == null || open.Info == null) continue;
+                if (!string.Equals(open.Info.SshTarget, target, StringComparison.OrdinalIgnoreCase)) continue;
+                if (_gridMode) ExitGrid(-1);
+                _tabs.SelectedTab = kv.Key;
+                open.Ssh.FocusTerminal();
+                SetStatus("切换到已打开的 SSH 标签：" + c.Address);
+                return;
+            }
+
+            if (_gridMode) ExitGrid(-1);
+            TabPage page = new TabPage(c.Name);
+            page.BackColor = Ui.Surface;
+            Session sess = new Session { Info = c.Clone(), Started = DateTime.Now };
+
+            SshWorkbench wb = new SshWorkbench(sess.Info);
+            // Host it as a child control of the tab (same trick as the file rail):
+            // a bare Form is the one shape that already handles its own header,
+            // footer and split layout independent of the main window chrome.
+            wb.TopLevel = false;
+            wb.FormBorderStyle = FormBorderStyle.None;
+            wb.MinimumSize = new Size(0, 0);
+            wb.Dock = DockStyle.Fill;
+            page.Controls.Add(wb);
+            wb.Visible = true;
+            sess.Ssh = wb;
+
+            _sessions[page] = sess;
+            _tabs.TabPages.Add(page);
+            _tabs.SelectedTab = page;
+            SyncTabWidth();
+            UpdateWelcome();
+            SyncUi();
+
+            // The embedded form never raises Shown, so start the shell explicitly
+            // once the tab has been laid out - ConPTY then gets the real size.
+            BeginInvoke(new MethodInvoker(delegate
+            {
+                try { wb.StartSession(); }
+                catch (Exception ex) { SetStatus("SSH 启动异常：" + ex.Message); }
+            }));
+            SetStatus("已打开 SSH 标签：" + c.Address +
+                      "（终端敲命令，旁边文件列表可直接拖拽传文件）");
+        }
+
+        /// <summary>Tool-menu entry: use the selected SSH host, else the first one on file.</summary>
+        private void OpenSshPicker()
+        {
+            ConnectionInfo c = SelectedConnection();
+            if (c == null || !c.IsSsh)
+            {
+                c = null;
+                foreach (ConnectionInfo x in _store.Items)
+                    if (x.IsSsh) { c = x; break; }
+            }
+            if (c == null)
+            {
+                MessageBox.Show(this,
+                    "台账里还没有 SSH 主机。\r\n请点「新建连接」，把「协议」选为 SSH（Linux 终端 / 文件），\r\n" +
+                    "填写地址、端口 22、用户名与密码或私钥。",
+                    "RemoteHub", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            OpenSshManager(c);
+        }
+
         private void OpenConnection(ConnectionInfo c)
         {
+            // SSH hosts are not RDP sessions: they open the workbench (interactive
+            // terminal with the remote file list visible alongside it).
+            if (c != null && c.IsSsh)
+            {
+                OpenSshManager(c);
+                return;
+            }
             if (_gridMode) ExitGrid(-1);   // structural change: leave the wall first
             TabPage page = new TabPage(c.Name);
             page.BackColor = Ui.Surface;
@@ -1918,6 +2141,15 @@ namespace RemoteHub
             if (_gridMode) ExitGrid(-1);
             Session s;
             if (!_sessions.TryGetValue(page, out s)) return;
+            if (s.Ssh != null)
+            {
+                // Linux tab: restart the shell and rebuild the sftp session; the
+                // file rail keeps its current directory. No RDP history record -
+                // this tab is not an RDP session.
+                s.Ssh.ReconnectSession();
+                SetStatus("正在重连 SSH 会话 " + s.Info.Address + " ...");
+                return;
+            }
             if (s.ConnectedAt.HasValue && !s.HistoryWritten)
                 RecordEnd(s, "重连", "本地正常断开");
             try { s.Host.Disconnect(); } catch { }
@@ -1947,14 +2179,26 @@ namespace RemoteHub
             Session s;
             if (_sessions.TryGetValue(page, out s))
             {
-                if (s.ConnectedAt.HasValue && !s.HistoryWritten)
-                    RecordEnd(s, "关闭标签", "本地正常断开");
-                try { s.Host.Disconnect(); } catch { }
+                if (s.Ssh != null)
+                {
+                    // Stop ssh.exe and the sftp child before the tab disappears.
+                    try { s.Ssh.StopSession(); } catch { }
+                }
+                else
+                {
+                    if (s.ConnectedAt.HasValue && !s.HistoryWritten)
+                        RecordEnd(s, "关闭标签", "本地正常断开");
+                    try { s.Host.Disconnect(); } catch { }
+                }
                 _sessions.Remove(page);
             }
             try { _tabs.TabPages.Remove(page); } catch { }
             SyncTabWidth();
-            if (s != null) { try { s.Host.Dispose(); } catch { } }
+            if (s != null)
+            {
+                if (s.Ssh != null) { try { s.Ssh.Dispose(); } catch { } }
+                else { try { s.Host.Dispose(); } catch { } }
+            }
             try { page.Dispose(); } catch { }
             UpdateWelcome();
             SyncUi();
@@ -1984,6 +2228,13 @@ namespace RemoteHub
         {
             Session s = CurrentSession();
             if (s == null) { SetStatus("当前没有打开的会话。"); return; }
+            if (s.Ssh != null)
+            {
+                s.Ssh.StopSession();
+                SetStatus("已断开 SSH 会话 " + s.Info.Address + "（终端与文件列表已停止）");
+                SyncUi();
+                return;
+            }
             s.ManualDisconnect = true;
             try { s.Host.Disconnect(); } catch { }
             ShowBanner(_tabs.SelectedTab, "已主动断开连接，可点击重连。");
@@ -2000,6 +2251,11 @@ namespace RemoteHub
         {
             Session s = CurrentSession();
             if (s == null) { SetStatus("当前没有打开的会话。"); return; }
+            if (s.Ssh != null)
+            {
+                SetStatus("SSH 标签本身就是窗口内的工作台，可用「切换布局」调整终端与文件栏的位置。");
+                return;
+            }
             try
             {
                 bool on = s.Host.ToggleFullScreen();
@@ -2024,6 +2280,12 @@ namespace RemoteHub
             foreach (TabPage page in pages)
             {
                 Session s = _sessions[page];
+                if (s.Ssh != null)
+                {
+                    // Linux tab: "online" simply means the ssh.exe shell is alive.
+                    if (s.Ssh.IsAlive) online++;
+                    continue;
+                }
                 if (s.Host == null || s.Host.IsDisposed) continue;
                 int state = s.Host.ConnectedState;
                 if (state == 1)
@@ -2071,7 +2333,10 @@ namespace RemoteHub
             _badge.Invalidate();
             _statusBar.Invalidate();
             InvalidateStrip();
-            _tree.Invalidate();
+            // The tree is NOT redrawn here: this timer runs every 1.5s to watch session
+            // state, and repainting the host tree on every tick made it look like it was
+            // constantly refreshing. The tree repaints itself only when probe results or
+            // the stored hosts actually change (see StartProbe / BuildTree).
             if (_gridMode && _grid != null)
             {
                 for (int i = 0; i < _gridPages.Count; i++)
@@ -2088,7 +2353,7 @@ namespace RemoteHub
         private void SyncFullScreenLabel()
         {
             Session s = CurrentSession();
-            bool on = s != null && s.Host.ReadFullScreen();
+            bool on = s != null && s.Host != null && !s.Host.IsDisposed && s.Host.ReadFullScreen();
             _mFullScreen.Text = on ? "退出全屏 (F11)" : "切换全屏 (F11)";
         }
 
@@ -2119,6 +2384,11 @@ namespace RemoteHub
         {
             Session s = CurrentSession();
             if (s == null) { SetStatus("当前没有打开的会话。"); return; }
+            if (s.Ssh != null)
+            {
+                SetStatus("SSH 标签是 Linux 终端，没有 Ctrl+Alt+Del；直接在终端里敲命令即可。");
+                return;
+            }
             string err = s.Host.SendCtrlAltDel();
             if (err == null)
             {
@@ -2171,6 +2441,11 @@ namespace RemoteHub
         private void ShowFileTransfer()
         {
             Session s = CurrentSession();
+            if (s != null && s.Ssh != null)
+            {
+                SetStatus("SSH 标签请直接用旁边的 Linux 文件列表：往里拖=上传，往外拖=下载。");
+                return;
+            }
             ConnectionInfo info = s != null ? s.Info : null;
             string state = (s != null && s.Host != null && !s.Host.IsDisposed)
                 ? s.Host.RedirectionReport : "";
@@ -2220,7 +2495,9 @@ namespace RemoteHub
                 "当前主题：" + Ui.ThemeName + "\r\n" +
                 "画面尺寸：" + (Ui.FitToWindow ? "跟随窗口（分辨率随窗口自动调整）" : "固定分辨率（使用主机配置）") + "\r\n\r\n" +
                 "远程画面由系统自带 RDP ActiveX 控件 (mstscax.dll) 直接承载在本程序窗口内，\r\n" +
-                "不是启动 mstsc.exe 外部窗口，可多标签同时连接多台主机。\r\n\r\n" +
+                "不是启动 mstsc.exe 外部窗口，可多标签同时连接多台主机。\r\n" +
+                "Linux 主机也用同一排标签：一个标签内同时是 SSH 终端与远程文件列表，\r\n" +
+                "Windows 远程与 Linux 终端不再分成两个窗口。\r\n\r\n" +
                 "· 仅依赖 Windows 自带的 .NET Framework 4.x，无需额外运行时\r\n" +
                 "· 不联网、不安装服务、被控端无需装任何 agent（只需开启系统远程桌面）\r\n" +
                 "· 默认打通磁盘映射 + 剪贴板，远程机可直接读写本机文件（Ctrl+T）\r\n" +
@@ -2399,19 +2676,20 @@ namespace RemoteHub
             }
         }
 
-        /// <summary>Grabs the visible remote desktop into a PNG and into the clipboard.</summary>
+        /// <summary>Grabs the visible remote desktop (or the SSH tab) into a PNG and the clipboard.</summary>
         private void CaptureSession()
         {
             Session s = CurrentSession();
-            if (s == null || s.Host == null || s.Host.IsDisposed || !s.Host.Visible ||
-                s.Host.Width < 20 || s.Host.Height < 20)
+            Control view = s == null ? null : (s.Ssh != null ? (Control)s.Ssh : (Control)s.Host);
+            if (view == null || view.IsDisposed || !view.Visible ||
+                view.Width < 20 || view.Height < 20)
             {
                 SetStatus("当前没有可见的会话画面可截图。");
                 return;
             }
             try
             {
-                Rectangle r = s.Host.RectangleToScreen(s.Host.ClientRectangle);
+                Rectangle r = view.RectangleToScreen(view.ClientRectangle);
                 if (r.Width < 20 || r.Height < 20) { SetStatus("会话区域太小，无法截图。"); return; }
                 using (Bitmap bmp = new Bitmap(r.Width, r.Height))
                 {
@@ -2592,6 +2870,7 @@ namespace RemoteHub
                 Session s;
                 if (_sessions.TryGetValue(p, out s) && s != null)
                 {
+                    if (s.Ssh != null) { try { s.Ssh.StopSession(); } catch { } continue; }
                     if (s.ConnectedAt.HasValue && !s.HistoryWritten)
                         RecordEnd(s, "关闭标签", "程序退出，会话结束");
                     try { s.Host.Disconnect(); } catch { }

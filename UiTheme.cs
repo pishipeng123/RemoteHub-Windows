@@ -1206,7 +1206,11 @@ namespace RemoteHub
             {
                 // Draw the label exactly after the icon. Centring it inside the *remaining*
                 // width (the old approach) pushed text away from the icon on wide buttons.
-                Rectangle textRect = new Rectangle(x - 1, 0, textW + 4, Height);
+                // Clamp to the button's right edge: a narrow button must ellipsize the label,
+                // never clip the last glyph against the rounded corner.
+                int available = Width - (x - 1) - 4;
+                Rectangle textRect = new Rectangle(x - 1, 0,
+                    Math.Min(textW + 4, Math.Max(1, available)), Height);
                 TextRenderer.DrawText(g, Text, Font, textRect, fg,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
                     TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
@@ -1222,6 +1226,7 @@ namespace RemoteHub
     {
         private readonly List<string> _items = new List<string>();
         private readonly TextBox _edit;
+        private ContextMenuStrip _menu;   // last shown drop-down, cleared on Closed
         private int _index = -1;
         private bool _hover;
 
@@ -1345,6 +1350,7 @@ namespace RemoteHub
                 ShowImageMargin = false
             };
             m.MinimumSize = new Size(Math.Max(140, Width), 0);
+            _menu = m;
             for (int i = 0; i < _items.Count; i++)
             {
                 int idx = i;
@@ -1353,7 +1359,26 @@ namespace RemoteHub
                 it.Click += delegate { SelectedIndex = idx; };
                 m.Items.Add(it);
             }
-            m.Closed += delegate { try { m.Dispose(); } catch { } };
+            // Do NOT dispose the drop-down from inside its own Closed event.
+            // ToolStripDropDown.OnItemClicked keeps using the handle after the
+            // event (ReparentToDropDownOwnerWindow / CreateHandle), and the
+            // modal menu filter may hide the menu again during activation
+            // changes - disposing here produced ObjectDisposedException as soon
+            // as an item was clicked. Defer it until the click has unwound.
+            ContextMenuStrip menu = m;
+            m.Closed += delegate
+            {
+                _menu = null;
+                try
+                {
+                    BeginInvoke(new MethodInvoker(delegate
+                    {
+                        try { menu.Dispose(); }
+                        catch { }
+                    }));
+                }
+                catch { }
+            };
             m.Show(this, new Point(0, Height + 3));
         }
 

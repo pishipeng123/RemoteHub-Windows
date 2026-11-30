@@ -1,10 +1,94 @@
-RemoteHub 1.4.2  使用说明
+RemoteHub 1.10.0  使用说明
 ============================================================
 
 一、软件用途
   多标签的远程桌面工作台。远程画面由 Windows 自带的 RDP ActiveX 控件
   (mstscax.dll) 直接嵌入本程序窗口，不是启动 mstsc.exe 外部窗口。
   可同时连接多台主机；被控端只需开启系统「远程桌面」，无需安装任何 agent。
+  1.5.0 起支持 SSH / Linux 主机的文件管理；1.6.0 起可在窗口内直接敲 Linux
+  命令；1.7.0 起终端与 Linux 文件列表同屏；1.8.0 起文件列表也支持密码认证；
+  1.9.0 起文件列表只登录一次并常驻会话，切目录不再重连；1.9.1 起双击
+  进入子目录、拖拽上传落点都跟随当前目录；1.10.0 起 SSH 与 Windows 远程
+  **合并到同一个窗口的同一排标签里**，见「一之二」。
+
+一之二、SSH 标签：终端与文件列表同屏，与 Windows 远程同一排标签
+        （1.7.0 同屏 / 1.9.0 会话提速 / 1.9.1 子目录跟随 / 1.10.0 并入主窗口）
+  ------------------------------------------------------------
+  台账里有两种协议，打开后都在**同一个主窗口的同一排标签**里：
+    RDP —— Windows 远程桌面，一个标签一台主机（原有行为）
+    SSH —— Linux 主机，一个标签里同时是终端 + Linux 文件列表
+  也就是说不用再为 Linux 另开一个窗口：点标签就在「远程桌面」和「Linux
+  终端」之间切换，可以同时开多台 Windows、多台 Linux。
+  标签左侧的小圆点表示状态：绿色 = 远程桌面已连上，蓝色 = Linux 终端在线，
+  灰色 = 未连接。同一台 Linux 主机重复点开只会切回已有标签，不会重复开。 
+  台账里 SSH 主机的地址下方会标出「SSH ·」前缀；在线状态探测按该主机
+  自己的端口（SSH 为 22），不会再去探 3389。
+
+  1) 建立 SSH 主机
+     菜单「文件 → 新建连接」，把「协议」选成「SSH（Linux 终端 / 文件）」，
+     端口自动变为 22。填主机地址、用户名与密码；也可选填私钥路径与
+     「初始目录」（留空则进入该账号的家目录）。
+
+  2) 内嵌终端（1.6.0 起）
+     走 Windows ConPTY + 系统 ssh.exe，软件内直接敲 Linux 命令：
+       · 彩色输出、中文宽字符、方向键、Tab 补全、vim / top 等全屏程序、
+         Ctrl+C 中断、历史滚动；
+       · 密码提示出现时可直接键盘输入；台账里存了密码也会自动填入一次；
+       · 选中文字即复制，Ctrl+Shift+V 粘贴，Ctrl+Shift+C 复制；
+       · 顶部「A+ / A-」调字号，「重连」掉线后重连；Ctrl+滚轮也可调字号。
+     终端有真实 PTY，所以旧版 OpenSSH（如 Win10 19045 自带的 8.1p1）
+     也能用密码登录；1.8.0 起文件列表同样用 ConPTY 承载交互式 sftp，
+     两个视图都不再受旧版 OpenSSH 的限制。
+
+  3) 常驻文件列表（1.7.0 同屏 / 1.9.0 常驻会话 / 1.9.1 子目录跟随）
+     默认在终端左侧一栏，点顶部「切换布局」可移到下方；中间的分隔条
+     可以拖动，自己决定文件栏占多宽 / 多高。打开工作台即自动读取 Linux
+     当前目录，不另开窗口、不二次登录。
+     ★ 1.9.0 起工作台打开时只建立一次 sftp 登录并保持会话：之后双击
+       文件夹、刷新、跳转路径、上传下载全部复用同一条连接，不再重新
+       握手、不再重输密码。实测每次列目录约 50–100 毫秒（旧版每次
+       1 秒以上），状态栏也不再反复显示「正在连接」。首次加载在后台
+       线程进行，窗口与终端不会卡住；会话随工作台关闭自动释放。
+     ★ 1.9.1 起双击进入子目录后，地址栏、每一行的完整路径、拖拽上传
+       的目标目录都跟着当前目录走：不会再跳回登录目录，也不会把文件
+       传到上一次打开的根目录里。地址栏可以输入绝对路径、相对路径
+       （相对当前目录）或 ~/…（登录目录）。
+       · 路径栏可输入绝对路径回车跳转，「上级」返回上一级，「刷新」重载；
+         双击目录进入，双击「..」返回。
+       · 底部「上传」选本机文件（支持多选）上传；「下载」把选中文件下载
+         到本机桌面；「新建」「删除」操作远程目录。
+       · 双向拖拽：
+           资源管理器 → 文件列表     上传本机文件 / 文件夹到 Linux
+           文件列表 → 资源管理器     下载到本机桌面后由系统复制到放下位置
+         拖整个本机文件夹进去时，会递归在 Linux 上创建同名子目录。
+       · 认证：台账里填密码即可。密码认证会在 ConPTY 里启动交互式 sftp，
+         程序自动应答主机密钥确认并填入密码；密码只写进控制台输入管道，
+         不落盘、不进进程环境变量。因此 Win10 自带的 OpenSSH 8.1p1 也能
+         直接列目录和传文件，不再需要改用密钥。填私钥（或留空用
+         ssh-agent）时会话改用公钥认证，同样只登录一次；ConPTY 不可用时
+         自动回退到原来的 sftp -b 批处理，功能不受影响。
+       · 想免密：点「生成密钥对」，把复制到剪贴板的
+           mkdir -p ~/.ssh && echo '公钥' >> ~/.ssh/authorized_keys ...
+         部署命令直接在旁边的终端里粘贴执行一次，再把私钥路径填进台账。
+         文件列表右上角「帮助」里可以再次复制部署命令。
+       · 终端与文件列表共用同一份连接配置，切布局不会断开 SSH 会话。
+
+  4) 依赖与诊断
+     本机需 Windows 10 1809 / Windows 11 自带的 OpenSSH 客户端
+     （C:\Windows\System32\OpenSSH\sftp.exe 与 ssh.exe）；内嵌终端还需要
+     ConPTY（Windows 10 1809+ / Windows 11 自带）。Linux 端只需运行 sshd，
+     不需要安装任何 agent。Windows 7 无内置 OpenSSH 与 ConPTY，SSH 功能
+     不可用，RDP 不受影响。
+     命令行自检：
+       RemoteHub.exe --sshtermtest    验证 ConPTY 启动 / 键盘写入 / 退出
+       RemoteHub.exe --dialogtest     验证新建连接对话框协议切换
+       RemoteHub.exe --sshtest        验证 SFTP 列目录 / 上传 / 下载 / 清理，
+                                      并连续列目录 3 次测量会话复用耗时
+     --sshtest 配合 RH_SSH_HOST / RH_SSH_PORT / RH_SSH_USER /
+     RH_SSH_PASSWORD 或 RH_SSH_KEY 环境变量，结果写 sshtest.log。
+     默认走常驻会话；设 RH_SSH_NOSESSION=1 可对比原一次性路径。
+     密码认证走 ConPTY 时，密码只写进控制台输入管道，不落盘、不进环境
+     变量；回退到 askpass 的旧路径才会写临时文件，sftp 退出后立即删除。
 
 二、界面
   · 标题栏：程序名，右侧为「深色 / 浅色」主题、快捷键说明与窗口按钮。
@@ -231,7 +315,7 @@ RemoteHub 1.4.2  使用说明
   建议在「编辑连接」中关掉「映射本机磁盘到远程」，只保留剪贴板。
 
 八、两种版本
-  · 安装版：运行 RemoteHub-1.4.2-Setup.exe 安装，提供开始菜单、桌面快捷
+  · 安装版：运行 RemoteHub-1.10.0-Setup.exe 安装，提供开始菜单、桌面快捷
     方式（可选）、开机自启（可选）以及「应用和功能」中的卸载入口。
     主机台账保存在 %APPDATA%\RemoteHub\connections.xml，
     连接历史保存在同目录 history.xml。
@@ -276,6 +360,14 @@ RemoteHub 1.4.2  使用说明
 十二、命令行
   RemoteHub.exe --selftest            生成 selftest.log（环境自检）
   RemoteHub.exe --smoke               生成 smoke.log（连接链路自检）
+  RemoteHub.exe --layouttest          生成 layouttest.log（标题栏按钮贴边回归）
+  RemoteHub.exe --dialogtest          生成 dialogtest.log（新建连接协议切换）
+  RemoteHub.exe --sshtermtest         生成 sshtermtest.log（ConPTY 终端链路）
+  RemoteHub.exe --sshtest             生成 sshtest.log（SFTP 端到端，需 RH_SSH_*）
+  RemoteHub.exe --sshuitest           生成 sshuitest.log（SSH 文件列表 UI，需 RH_SSH_*）
+  RemoteHub.exe --unifiedtest         生成 unifiedtest.log（SSH 与远程桌面同窗口标签，需 RH_SSH_*）
+  RemoteHub.exe --shotsshterm=预览.png  截图 SSH 工作台（文件列表在左）
+  RemoteHub.exe --shotsshfiles=预览.png 截图 SSH 工作台（文件列表在下）
   RemoteHub.exe --shot=预览.png        打开界面后截图退出
   RemoteHub.exe --shotopen=预览.png    自动连接第一台主机后截图（含会话标签）
   RemoteHub.exe --shotdialog=预览.png  截图「新建连接」对话框

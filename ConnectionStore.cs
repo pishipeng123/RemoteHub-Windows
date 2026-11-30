@@ -17,6 +17,16 @@ namespace RemoteHub
         public string UserName = "";
         public string Domain = "";
         public string Notes = "";
+
+        // ---- Protocol --------------------------------------------------------
+        // "RDP" opens an embedded remote desktop tab (the original behaviour).
+        // "SSH"  opens the dual-pane file manager backed by the system OpenSSH
+        //        sftp.exe. Linux hosts need no agent, only a running sshd.
+        // Older connections.xml files simply lack these fields, so they keep
+        // their RDP defaults and stay fully compatible.
+        public string Protocol = "RDP";
+        public string KeyFile = "";       // OpenSSH private key, empty = ssh-agent / default keys
+        public string RemotePath = "";    // initial remote directory, empty = account home
         public int ColorDepth = 32;
         public int DesktopWidth = 0;     // 0 = follow the tab size
         public int DesktopHeight = 0;
@@ -49,9 +59,31 @@ namespace RemoteHub
             get { return string.IsNullOrEmpty(Group) ? "未分组" : Group; }
         }
 
+        public bool IsSsh
+        {
+            get { return string.Equals(Protocol, "SSH", StringComparison.OrdinalIgnoreCase); }
+        }
+
+        public static int DefaultPortFor(string protocol)
+        {
+            return string.Equals(protocol, "SSH", StringComparison.OrdinalIgnoreCase) ? 22 : 3389;
+        }
+
         public string Address
         {
-            get { return Port == 3389 ? Host : Host + ":" + Port; }
+            get { return Port == DefaultPortFor(Protocol) ? Host : Host + ":" + Port; }
+        }
+
+        /// <summary>user@host, used to build the sftp / ssh command line.</summary>
+        public string SshTarget
+        {
+            get
+            {
+                string user = string.IsNullOrEmpty(UserName) ? "" : UserName + "@";
+                // Bracket IPv6 literals so the port suffix is not parsed as part of the address.
+                string host = Host.IndexOf(':') >= 0 ? "[" + Host + "]" : Host;
+                return user + host;
+            }
         }
 
         public string AudioText
@@ -266,9 +298,13 @@ namespace RemoteHub
                         c.Name = cols[0].Trim();
                         c.Group = cols[1].Trim();
                         ParseHostPort(cols[2].Trim(), c);
+                        bool portSet = false;
                         int port;
                         if (cols.Count > 3 && int.TryParse(cols[3].Trim(), out port) && port > 0)
+                        {
                             c.Port = port;
+                            portSet = true;
+                        }
                         if (cols.Count > 4) c.UserName = cols[4].Trim();
                         if (cols.Count > 5) c.Password = cols[5];
                         if (cols.Count > 6) c.Domain = cols[6].Trim();
@@ -281,6 +317,16 @@ namespace RemoteHub
                             if (int.TryParse(cols[10].Trim(), out am) && am >= 0 && am <= 2)
                                 c.AudioMode = am;
                         }
+                        // Columns 12-14 are SSH-only. They were appended, so re-importing an
+                        // older CSV (11 columns) still yields RDP hosts with the right port.
+                        if (cols.Count > 11)
+                        {
+                            string p = cols[11].Trim();
+                            c.Protocol = p.Equals("SSH", StringComparison.OrdinalIgnoreCase) ? "SSH" : "RDP";
+                        }
+                        if (cols.Count > 12) c.KeyFile = cols[12].Trim();
+                        if (cols.Count > 13) c.RemotePath = cols[13].Trim();
+                        if (!portSet) c.Port = ConnectionInfo.DefaultPortFor(c.Protocol);
                     }
                     if (string.IsNullOrEmpty(c.Name)) c.Name = c.Host;
                     if (IsDuplicate(c, null))
@@ -341,7 +387,7 @@ namespace RemoteHub
             // Fixed column layout (password column is always present, empty when not
             // exported) so that a re-import never shifts domain/notes into the wrong slot.
             StringBuilder sb = new StringBuilder();
-            sb.AppendLine("名称,分组,主机,端口,用户名,密码,域,备注,共享磁盘,共享剪贴板,音频模式");
+            sb.AppendLine("名称,分组,主机,端口,用户名,密码,域,备注,共享磁盘,共享剪贴板,音频模式,协议,私钥文件,初始目录");
             foreach (ConnectionInfo c in Items)
             {
                 sb.Append(Csv(c.Name)).Append(',');
@@ -354,7 +400,10 @@ namespace RemoteHub
                 sb.Append(Csv(c.Notes)).Append(',');
                 sb.Append(c.ShareDrives ? "1" : "0").Append(',');
                 sb.Append(c.ShareClipboard ? "1" : "0").Append(',');
-                sb.AppendLine(c.AudioMode.ToString());
+                sb.Append(c.AudioMode).Append(',');
+                sb.Append(Csv(c.IsSsh ? "SSH" : "RDP")).Append(',');
+                sb.Append(Csv(c.KeyFile)).Append(',');
+                sb.AppendLine(Csv(c.RemotePath));
             }
             return sb.ToString();
         }

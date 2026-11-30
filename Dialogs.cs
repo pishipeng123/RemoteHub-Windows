@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
@@ -205,6 +206,11 @@ namespace RemoteHub
         private readonly RhCheck _compat = new RhCheck();
         private readonly RhCheck _shareDrives = new RhCheck();
         private readonly RhCheck _shareClipboard = new RhCheck();
+        private readonly RhSelect _protocol = new RhSelect();
+        private readonly TextBox _keyFile = new TextBox();
+        private readonly TextBox _remotePath = new TextBox();
+        private Panel _displayCard, _advancedCard, _sshCard;
+        private bool _portTouched, _suppressPort;
         private readonly RhButton _ok;
         private readonly RhButton _cancel;
 
@@ -222,26 +228,32 @@ namespace RemoteHub
 
             Panel content = new Panel { Dock = DockStyle.Fill, Tag = "cardalt", BackColor = Ui.CardAlt };
 
-            Panel basic = Dlg.Card(16, 12, 508, 244, "连接信息", UiIcon.Server);
+            Panel basic = Dlg.Card(16, 12, 508, 274, "连接信息", UiIcon.Server);
             _group.SetItems(groups.ToArray());
             _port.Minimum = 1; _port.Maximum = 65535; _port.Value = 3389;
             _password.UseSystemPasswordChar = true;
             _showPwd.Text = "显示";
             _showPwd.CheckedChanged += delegate { _password.UseSystemPasswordChar = !_showPwd.Checked; };
             Ui.StyleCheck(_showPwd);
+            _protocol.SetItems("RDP（Windows 远程桌面）", "SSH（Linux 终端 / 文件）");
+            _protocol.SelectedIndex = 0;
+            _protocol.ValueChanged += delegate { SyncProtocol(); };
+            _port.ValueChanged += delegate { if (!_suppressPort) _portTouched = true; };
 
-            Dlg.AddRow(basic, 34, "名称", Dlg.Wrap(_name, 28), 392);
-            Dlg.AddRow(basic, 64, "分组", Dlg.Wrap(_group, 28), 392);
-            Dlg.AddRow(basic, 94, "主机 / IP", Dlg.Wrap(_host, 28), 392);
-            Dlg.AddRow(basic, 124, "端口", Dlg.Wrap(_port, 28), 392);
-            Dlg.AddRow(basic, 154, "用户名", Dlg.Wrap(_user, 28), 392);
-            Dlg.AddRow(basic, 184, "密码", Dlg.Wrap(_password, 28), 300);
-            _showPwd.Location = new Point(408, 188);
+            Dlg.AddRow(basic, 34, "协议", Dlg.Wrap(_protocol, 28), 392);
+            Dlg.AddRow(basic, 64, "名称", Dlg.Wrap(_name, 28), 392);
+            Dlg.AddRow(basic, 94, "分组", Dlg.Wrap(_group, 28), 392);
+            Dlg.AddRow(basic, 124, "主机 / IP", Dlg.Wrap(_host, 28), 392);
+            Dlg.AddRow(basic, 154, "端口", Dlg.Wrap(_port, 28), 392);
+            Dlg.AddRow(basic, 184, "用户名", Dlg.Wrap(_user, 28), 392);
+            Dlg.AddRow(basic, 214, "密码", Dlg.Wrap(_password, 28), 300);
+            _showPwd.Location = new Point(408, 218);
             _showPwd.Size = new Size(84, 22);
             basic.Controls.Add(_showPwd);
-            Dlg.AddRow(basic, 214, "域", Dlg.Wrap(_domain, 28), 392);
+            Dlg.AddRow(basic, 244, "域", Dlg.Wrap(_domain, 28), 392);
 
-            Panel display = Dlg.Card(16, 266, 508, 152, "显示", UiIcon.Monitor);
+            _displayCard = Dlg.Card(16, 296, 508, 152, "显示", UiIcon.Monitor);
+            Panel display = _displayCard;
             _depth.SetItems("32 位", "24 位", "16 位", "15 位", "8 位");
             _depth.SelectedIndex = 0;
             _resolution.SetItems(
@@ -295,7 +307,8 @@ namespace RemoteHub
             _smart.Size = new Size(390, 22);
             display.Controls.Add(_smart);
 
-            Panel advanced = Dlg.Card(16, 428, 508, 212, "高级设置（文件共享 / 音频）", UiIcon.Shield);
+            _advancedCard = Dlg.Card(16, 458, 508, 212, "高级设置（文件共享 / 音频）", UiIcon.Shield);
+            Panel advanced = _advancedCard;
             _compat.Text = "兼容模式（Win2003 / XP）";
             _compat.Location = new Point(16, 34);
             _compat.Size = new Size(480, 22);
@@ -338,9 +351,45 @@ namespace RemoteHub
             };
             advanced.Controls.Add(usbTip);
 
+            // The SSH card occupies exactly the same area as the two RDP cards.
+            // Switching protocol just swaps which set is visible, so the dialog
+            // keeps one fixed height and no controls need to be re-laid out.
+            _sshCard = Dlg.Card(16, 296, 508, 374, "SSH 设置（Linux 无需安装 Agent）", UiIcon.Key);
+            Panel ssh = _sshCard;
+            Dlg.AddRow(ssh, 34, "私钥文件", Dlg.Wrap(_keyFile, 28), 318);
+            RhButton browse = Dlg.Button("浏览", UiIcon.Folder, RhButtonKind.Chip, 64);
+            browse.SetBounds(430, 34, 64, 28);
+            browse.Click += delegate { BrowseKey(); };
+            ssh.Controls.Add(browse);
+            Dlg.AddRow(ssh, 72, "初始目录", Dlg.Wrap(_remotePath, 28), 392);
+            RhButton gen = Dlg.Button("生成密钥对", UiIcon.Key, RhButtonKind.Outline, 128);
+            gen.SetBounds(100, 112, 128, 30);
+            gen.Click += delegate { GenerateKey(); };
+            ssh.Controls.Add(gen);
+            Label sshTip = new Label
+            {
+                Text = "双击台账中的 SSH 主机，会在主窗口新开一个标签（和 Windows 远程\r\n" +
+                       "桌面同一排标签），标签内终端与文件列表同屏：\r\n" +
+                       "· 终端：软件内直接敲 Linux 命令，密码可在终端里输入；\r\n" +
+                       "· 文件列表：左侧一栏（可一键切到下方）常驻显示 Linux 目录，\r\n" +
+                       "  拖入本机文件=上传，拖出=下载，无需另开窗口。\r\n\r\n" +
+                       "认证：填密码即可（Win10 自带 OpenSSH 8.1 也支持）；私钥可选免密。\r\n" +
+                       "点「生成密钥对」会生成密钥并把部署命令复制到剪贴板，\r\n" +
+                       "在工作台终端里粘贴执行一次，之后改用私钥即可。\r\n" +
+                       "私钥留空用默认密钥 / ssh-agent；初始目录留空进入家目录。",
+                Location = new Point(16, 160),
+                Size = new Size(476, 150),
+                Font = Ui.NewF(8.5F),
+                ForeColor = Ui.TextMuted,
+                BackColor = Color.Transparent,
+                Tag = "muted"
+            };
+            ssh.Controls.Add(sshTip);
+
             content.Controls.Add(basic);
             content.Controls.Add(display);
             content.Controls.Add(advanced);
+            content.Controls.Add(ssh);
 
             Panel footer = Dlg.Footer(W);
             _ok = Dlg.Button("保存", UiIcon.Check, RhButtonKind.Primary, 96);
@@ -359,7 +408,8 @@ namespace RemoteHub
             _name.Text = source.Name;
             _group.Value = source.Group;
             _host.Text = source.Host;
-            _port.Value = source.Port > 0 ? source.Port : 3389;
+            _protocol.SelectedIndex = source.IsSsh ? 1 : 0;
+            _port.Value = source.Port > 0 ? source.Port : ConnectionInfo.DefaultPortFor(source.Protocol);
             _user.Text = source.UserName;
             _password.Text = source.Password;
             _domain.Text = source.Domain;
@@ -368,12 +418,124 @@ namespace RemoteHub
             _smart.Checked = source.SmartSizing;
             _shareDrives.Checked = source.ShareDrives;
             _shareClipboard.Checked = source.ShareClipboard;
+            _keyFile.Text = source.KeyFile;
+            _remotePath.Text = source.RemotePath;
             SetAudio(source.AudioMode);
             SetDepth(source.ColorDepth);
             SetResolution(source.DesktopWidth, source.DesktopHeight);
             Result = source.Clone();
 
+            // The SelectedIndex setter only fires when the value actually changes,
+            // so a brand-new RDP connection never ran SyncProtocol and all three
+            // overlapping cards stayed visible. Set the initial state explicitly.
+            ApplyProtocolCards(source.IsSsh);
             Ui.ApplyTheme(this);
+        }
+
+        private void SyncProtocol()
+        {
+            bool ssh = _protocol.SelectedIndex == 1;
+            if (!_portTouched)
+            {
+                _suppressPort = true;
+                _port.Value = ssh ? 22 : 3389;
+                _suppressPort = false;
+            }
+            // Swap the cards only after the drop-down click has completely
+            // unwound. Changing control visibility inside an item-click handler
+            // triggers an activation change that the menu's modal filter is
+            // still processing, which used to surface as ObjectDisposedException.
+            try
+            {
+                BeginInvoke(new MethodInvoker(delegate { ApplyProtocolCards(ssh); }));
+            }
+            catch
+            {
+                // No handle yet (constructor path): apply synchronously instead.
+                ApplyProtocolCards(ssh);
+            }
+        }
+
+        /// <summary>Show exactly one card set: RDP display/advanced, or SSH settings.</summary>
+        private void ApplyProtocolCards(bool ssh)
+        {
+            if (_displayCard != null) _displayCard.Visible = !ssh;
+            if (_advancedCard != null) _advancedCard.Visible = !ssh;
+            if (_sshCard != null) _sshCard.Visible = ssh;
+        }
+
+        private void BrowseKey()
+        {
+            using (OpenFileDialog d = new OpenFileDialog())
+            {
+                d.Title = "选择 OpenSSH 私钥文件";
+                d.Filter = "所有文件|*.*";
+                string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                string sshDir = Path.Combine(home, ".ssh");
+                if (Directory.Exists(sshDir)) d.InitialDirectory = sshDir;
+                if (d.ShowDialog(this) == DialogResult.OK) _keyFile.Text = d.FileName;
+            }
+        }
+
+        private void GenerateKey()
+        {
+            string path = _keyFile.Text.Trim();
+            if (path.Length == 0)
+            {
+                string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                path = Path.Combine(home, ".ssh", "id_ed25519");
+            }
+            if (File.Exists(path))
+            {
+                _keyFile.Text = path;
+                MessageBox.Show(this, "私钥已存在：" + path + "\r\n直接使用它即可，或换一个路径后重试。",
+                    "RemoteHub", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            string win = Environment.GetEnvironmentVariable("WINDIR");
+            string exe = Path.Combine(string.IsNullOrEmpty(win) ? @"C:\Windows" : win,
+                                      "System32", "OpenSSH", "ssh-keygen.exe");
+            if (!File.Exists(exe))
+            {
+                MessageBox.Show(this, SshBackend.MissingMessage, "RemoteHub",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            try
+            {
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                ProcessStartInfo psi = new ProcessStartInfo(exe,
+                    "-q -t ed25519 -N \"\" -f \"" + path + "\"");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                using (Process p = Process.Start(psi)) p.WaitForExit(20000);
+                _keyFile.Text = path;
+                string pub = path + ".pub";
+                if (!File.Exists(pub))
+                {
+                    MessageBox.Show(this, "密钥生成未成功，请检查目标路径是否可写。", "RemoteHub");
+                    return;
+                }
+                string text = File.ReadAllText(pub).Trim();
+                // Give the operator a one-line command they can paste into a single
+                // password-authenticated terminal session. After that the host can
+                // switch to key auth and never needs a password again.
+                string deploy = "mkdir -p ~/.ssh && echo '" + text +
+                    "' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys";
+                try { Clipboard.SetText(deploy); }
+                catch { }
+                MessageBox.Show(this,
+                    "已生成密钥对：\r\n" + path + "\r\n\r\n" +
+                    "公钥部署命令已复制到剪贴板。\r\n" +
+                    "在 SSH 工作台的终端里用密码登录一次并粘贴执行，\r\n" +
+                    "之后把私钥路径填回台账即可免密登录。\r\n\r\n公钥：\r\n" + text,
+                    "SSH 公钥", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "生成密钥失败：" + ex.Message, "RemoteHub");
+            }
         }
 
         private void SetAudio(int mode)
@@ -425,6 +587,9 @@ namespace RemoteHub
             c.Password = _password.Text;
             c.Domain = _domain.Text.Trim();
             c.Notes = _notes.Text.Trim();
+            c.Protocol = _protocol.SelectedIndex == 1 ? "SSH" : "RDP";
+            c.KeyFile = _keyFile.Text.Trim();
+            c.RemotePath = _remotePath.Text.Trim();
             c.SmartSizing = _smart.Checked;
             c.CompatMode = _compat.Checked;
             c.ShareDrives = _shareDrives.Checked;
