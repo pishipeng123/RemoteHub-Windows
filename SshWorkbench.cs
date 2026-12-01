@@ -155,7 +155,45 @@ namespace RemoteHub
         // ==================================================================
 
         /// <summary>True while the ssh.exe shell inside the terminal is alive.</summary>
-        public bool IsAlive { get { return _term != null && _term.Running; } }
+        public bool IsAlive { get { return DemoScreen != null || (_term != null && _term.Running); } }
+
+        /// <summary>
+        /// Preview only. When set, the shell is never spawned: this exact text is
+        /// painted into the terminal instead, so a screenshot can show a realistic
+        /// session without exposing a real host's prompt or command history.
+        /// </summary>
+        public string DemoScreen { get; set; }
+
+        /// <summary>Canned transcript for the demo/screenshot modes. Addresses come
+        /// from RFC 5737 TEST-NET-1, account and host names are invented.</summary>
+        public static string BuildDemoTranscript(string user, string hostName)
+        {
+            if (string.IsNullOrEmpty(user)) user = "ops";
+            if (string.IsNullOrEmpty(hostName)) hostName = "build-01";
+            return
+                "Welcome to Ubuntu 24.04.1 LTS (GNU/Linux 6.8.0-45-generic x86_64)\r\n" +
+                "\r\n" +
+                " * Documentation:  https://help.ubuntu.com\r\n" +
+                " * Support:        https://ubuntu.com/pro\r\n" +
+                "\r\n" +
+                "  System information as of Mon Dec  1 09:12:04 CST 2026\r\n" +
+                "\r\n" +
+                "  System load:  0.08               Processes:              182\r\n" +
+                "  Usage of /:   38.4% of 78.12GB   Users logged in:        1\r\n" +
+                "  Memory usage: 21%                IPv4 address for eth0: 192.0.2.40\r\n" +
+                "  Swap usage:   0%\r\n" +
+                "\r\n" +
+                "Last login: Mon Dec  1 09:11:37 2026 from 192.0.2.3\r\n" +
+                user + "@" + hostName + ":~$ ls -la\r\n" +
+                "total 48\r\n" +
+                "drwxr-x--- 12 " + user + " " + user + " 4096 Dec  1 09:02 .\r\n" +
+                "drwxr-xr-x  3 root root 4096 Nov 12 10:20 ..\r\n" +
+                "drwxr-xr-x  2 " + user + " " + user + " 4096 Nov 20 14:05 文档\r\n" +
+                "drwxr-xr-x  5 " + user + " " + user + " 4096 Nov 28 16:41 项目\r\n" +
+                "-rw-r--r--  1 " + user + " " + user + " 2311 Nov 30 11:08 README.md\r\n" +
+                "drwxr-xr-x  3 " + user + " " + user + " 4096 Nov 30 18:22 logs\r\n" +
+                user + "@" + hostName + ":~$ ";
+        }
 
         /// <summary>
         /// Launch the shell and the first directory listing. Idempotent, and safe
@@ -180,7 +218,15 @@ namespace RemoteHub
             ApplySplitLayout();
             if (!_term.IsHandleCreated) { try { _term.CreateControl(); } catch { } }
             SetStatus("终端与 Linux 文件列表同屏  ·  文件拖入列表=上传，拖出=下载  ·  拖动分隔条可调大小");
-            _term.Start(_c);
+            if (DemoScreen != null)
+            {
+                // Demo mode: never spawn ssh.exe, just paint the canned screen.
+                _term.ShowStaticText(DemoScreen);
+            }
+            else
+            {
+                _term.Start(_c);
+            }
             _term.Focus();
             if (IsHandleCreated) BeginInvoke(new MethodInvoker(LoadFilesOnce));
             else HandleCreated += delegate { BeginInvoke(new MethodInvoker(LoadFilesOnce)); };

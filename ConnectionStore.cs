@@ -121,6 +121,10 @@ namespace RemoteHub
         {
             get
             {
+                // Demo/screenshot mode must not print the developer's Windows
+                // account name into a published image.
+                if (Environment.GetEnvironmentVariable("RH_DEMO") == "1")
+                    return @"C:\Users\demo\Downloads\RemoteHub";
                 try
                 {
                     string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -178,6 +182,37 @@ namespace RemoteHub
         public static string FilePath
         {
             get { return Path.Combine(DirectoryPath, "connections.xml"); }
+        }
+
+        /// <summary>
+        /// Fabricated host list for the screenshot / demo modes (RH_DEMO=1).
+        /// Addresses are RFC 5737 TEST-NET-1 (192.0.2.0/24) — reserved for
+        /// documentation, never routable — so a published image cannot point at
+        /// anyone's real machine. Names and accounts are invented as well.
+        /// </summary>
+        public static ConnectionStore CreateDemo()
+        {
+            ConnectionStore store = new ConnectionStore();
+            store.Items = new List<ConnectionInfo>();
+            store.Items.Add(DemoHost("办公-PC-01", "办公终端", "192.0.2.11", "RDP", "user"));
+            store.Items.Add(DemoHost("测试机-A", "测试环境", "192.0.2.21", "RDP", "tester"));
+            store.Items.Add(DemoHost("应用服务器-01", "生产环境", "192.0.2.31", "RDP", "ops"));
+            store.Items.Add(DemoHost("数据库-02", "生产环境", "192.0.2.32", "RDP", "dba"));
+            store.Items.Add(DemoHost("构建机", "测试环境", "192.0.2.40", "SSH", "ops"));
+            return store;
+        }
+
+        private static ConnectionInfo DemoHost(string name, string group, string host,
+                                               string protocol, string user)
+        {
+            ConnectionInfo c = new ConnectionInfo();
+            c.Name = name;
+            c.Group = group;
+            c.Host = host;
+            c.Protocol = protocol;
+            c.UserName = user;
+            c.Port = ConnectionInfo.DefaultPortFor(protocol);
+            return c;
         }
 
         public static ConnectionStore Load()

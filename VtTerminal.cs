@@ -1243,6 +1243,19 @@ namespace RemoteHub
             Invalidate();
         }
 
+        /// <summary>
+        /// Preview / screenshot only: paint a canned transcript into the character
+        /// grid without spawning a shell. Goes through the same control-character
+        /// parser as live output, so wrapping and colours behave identically.
+        /// </summary>
+        public void ShowStaticText(string text)
+        {
+            ClearScreen();
+            if (!string.IsNullOrEmpty(text)) PutPlainText(text);
+            _viewOffset = 0;
+            Invalidate();
+        }
+
         private void BuildContextMenu()
         {
             _ctx = new ContextMenuStrip();

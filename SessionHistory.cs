@@ -68,6 +68,12 @@ namespace RemoteHub
 
         public static HistoryBook Load()
         {
+            // Demo/screenshot mode: never read the real history.xml — it holds the
+            // user's actual host names and addresses, which must not end up in a
+            // published image.
+            if (Environment.GetEnvironmentVariable("RH_DEMO") == "1")
+                return DemoBook();
+
             HistoryBook book = new HistoryBook();
             try
             {
@@ -80,6 +86,35 @@ namespace RemoteHub
                 }
             }
             catch { book = new HistoryBook(); }
+            return book;
+        }
+
+        /// <summary>Fabricated history for the demo/screenshot modes.</summary>
+        private static HistoryBook DemoBook()
+        {
+            HistoryBook book = new HistoryBook();
+            DateTime now = DateTime.Now;
+            book.Items.Add(new SessionRecord
+            {
+                Name = "办公-PC-01", Address = "192.0.2.11", UserName = "user",
+                Started = now.Date.AddHours(9).AddMinutes(12),
+                Ended = now.Date.AddHours(9).AddMinutes(58),
+                Seconds = 46 * 60, Outcome = "正常断开", Detail = "本地正常断开"
+            });
+            book.Items.Add(new SessionRecord
+            {
+                Name = "测试机-A", Address = "192.0.2.21", UserName = "tester",
+                Started = now.Date.AddHours(8).AddMinutes(40),
+                Ended = now.Date.AddHours(8).AddMinutes(52),
+                Seconds = 12 * 60, Outcome = "正常断开", Detail = "本地正常断开"
+            });
+            book.Items.Add(new SessionRecord
+            {
+                Name = "应用服务器-01", Address = "192.0.2.31", UserName = "ops",
+                Started = now.Date.AddDays(-1).AddHours(17).AddMinutes(5),
+                Ended = now.Date.AddDays(-1).AddHours(18).AddMinutes(20),
+                Seconds = 75 * 60, Outcome = "异常断开", Detail = "服务器断开会话"
+            });
             return book;
         }
 
@@ -97,6 +132,8 @@ namespace RemoteHub
         public static void Append(SessionRecord r)
         {
             if (r == null) return;
+            // Demo runs must not touch the real log (neither read nor append).
+            if (Environment.GetEnvironmentVariable("RH_DEMO") == "1") return;
             try
             {
                 HistoryBook book = Load();
@@ -109,6 +146,7 @@ namespace RemoteHub
 
         public static void Clear()
         {
+            if (Environment.GetEnvironmentVariable("RH_DEMO") == "1") return;
             try { if (File.Exists(FilePath)) File.Delete(FilePath); }
             catch (Exception ex) { Program.Log("HISTORY-CLEAR", ex); }
         }

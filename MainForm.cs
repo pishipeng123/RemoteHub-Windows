@@ -36,6 +36,10 @@ namespace RemoteHub
         private const int EM_SETCUEBANNER = 0x1501;
 
         private ConnectionStore _store;
+        // RH_DEMO=1: screenshot / demo runs use a fabricated host list (RFC 5737
+        // TEST-NET addresses) and never dial out, so published images cannot leak
+        // a real host name, address or account.
+        private readonly bool _demo;
         private readonly Dictionary<TabPage, Session> _sessions = new Dictionary<TabPage, Session>();
 
         private Panel _header, _toolBar, _menuBar;
@@ -129,7 +133,8 @@ namespace RemoteHub
             _lock.SetBounds(0, 0, ClientSize.Width, ClientSize.Height);
             _lock.BringToFront();
 
-            _store = ConnectionStore.Load();
+            _demo = Environment.GetEnvironmentVariable("RH_DEMO") == "1";
+            _store = _demo ? ConnectionStore.CreateDemo() : ConnectionStore.Load();
             BuildTree("");
             // Preselect the first host so the toolbar has a target on launch.
             if (_tree.Nodes.Count > 0)
@@ -2535,6 +2540,12 @@ namespace RemoteHub
             Session sess = new Session { Info = c.Clone(), Started = DateTime.Now };
 
             SshWorkbench wb = new SshWorkbench(sess.Info);
+            if (_demo)
+            {
+                // Fabricated terminal + file rows: no ssh.exe, no real host.
+                wb.UseDemoFiles();
+                wb.DemoScreen = SshWorkbench.BuildDemoTranscript(sess.Info.UserName, "build-01");
+            }
             // Host it as a child control of the tab (same trick as the file rail):
             // a bare Form is the one shape that already handles its own header,
             // footer and split layout independent of the main window chrome.
@@ -2624,6 +2635,13 @@ namespace RemoteHub
             }
             RdpHost host = sess.Host;
             ConnectionInfo c = sess.Info;
+            if (_demo)
+            {
+                // Screenshot mode: keep the "正在连接" veil but never dial out.
+                // Demo addresses are RFC 5737 TEST-NET, which is not routable.
+                SetStatus("正在连接 " + c.Address + " ...");
+                return;
+            }
             int w = c.DesktopWidth, h = c.DesktopHeight;
 
             // Follow-the-window mode overrides a per-host fixed resolution: the session is
@@ -3587,7 +3605,17 @@ namespace RemoteHub
         internal bool PreviewOpenFirstHost()
         {
             if (_store == null || _store.Items.Count == 0) return false;
-            OpenConnection(_store.Items[0].Clone());
+            // Preview only: RH_PREVIEW_TAB picks which kind of tab to render.
+            // "ssh"   -> the SSH workbench in a tab
+            // "mixed" -> an RDP tab plus an SSH tab side by side
+            string kind = Environment.GetEnvironmentVariable("RH_PREVIEW_TAB") ?? "";
+            ConnectionInfo first = _store.Items[0];
+            ConnectionInfo ssh = _store.Items.Find(delegate(ConnectionInfo i) { return i.IsSsh; });
+            if (kind.Equals("ssh", StringComparison.OrdinalIgnoreCase) && ssh != null)
+                first = ssh;
+            OpenConnection(first.Clone());
+            if (kind.Equals("mixed", StringComparison.OrdinalIgnoreCase) && ssh != null)
+                OpenConnection(ssh.Clone());
             if (Environment.GetEnvironmentVariable("RH_PREVIEW_TABS") == "2")
             {
                 // Preview only: open a *different* host. Opening the same one twice

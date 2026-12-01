@@ -30,6 +30,10 @@ RemoteHub.exe --smoke     :: 生成 smoke.log，确认连接链路自检通过
 | `--shot=<png>` | 截主窗口 |
 | `--shotw=<像素>` | 配合 `--shot`，窗口显示后再改成指定宽度，模拟用户拖动边缘 |
 | `--shotdialog=` `--shotopen=` `--shotgrid=` `--shotlock=` `--shotscan=` `--shottransfer=` `--shothistory=` | 截各类对话框与视图 |
+| `--shotpalette=` `--shotsshterm=` `--shotsshfiles=` | 截命令面板、SSH 终端与文件列表 |
+
+`RH_PREVIEW_TAB=ssh|mixed` 控制 `--shotopen` 打开哪类标签（`mixed` = RDP + SSH 各一个）；
+`RH_THEME=dark` 只影响本次运行，不写 `ui.ini`。
 
 ## 代码约定
 
@@ -44,7 +48,18 @@ RemoteHub.exe --smoke     :: 生成 smoke.log，确认连接链路自检通过
 
 - 编译产物（`RemoteHub.exe`）、打包产物（`dist/`）、本地截图（`preview/`）——都已在 `.gitignore` 里。
 - **任何真实的台账数据**：`connections.xml`、`history.xml`、`vault.ini`、`Data/` 目录。这些包含主机地址与 DPAPI 密文。
-- README 用图请使用**示例数据**生成。可行的做法：建一个临时目录，放一份 `portable.flag` 和一份脱敏的 `Data\connections.xml`，再运行 `RemoteHub.exe --shot=...`（便携模式下配置写在程序旁边，不会碰到 `%APPDATA%` 里的真实台账）。
+- README 用图**必须**加 `RH_DEMO=1` 生成：
+
+  ```
+  set RH_DEMO=1
+  RemoteHub.exe --shot=docs/screenshot-main.png --shotw=1240 --shoth=800
+  ```
+
+  这个开关会让台账换成 `ConnectionStore.CreateDemo()` 编出来的 5 台假主机（地址取 RFC 5737
+  文档保留段 `192.0.2.x`，永远不可路由），会话历史换成 `SessionHistory` 里的假记录，SSH 终端
+  换成固定文本，RDP 标签不发起任何连接。也就是说：**随便怎么截都不可能带上真实主机、账号或
+  历史**。不要为了「看起来真实」而关掉它去连真机截——`docs/` 是对外公开的。
+- 本地截图放 `preview/`（已在 `.gitignore` 里），要进仓库的图放 `docs/`。
 
 ## 提交 Pull Request
 

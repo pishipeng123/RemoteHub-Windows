@@ -171,6 +171,12 @@ namespace RemoteHub
                 // so "graphite + light navigation" survives a restart.
                 _accent = p.Accent; _nav = p.Nav; _baseColor = p.Base;
             }
+            // RH_THEME=dark|light forces a theme for one run without writing ui.ini.
+            // The screenshot modes use it so a dark shot never has to click the
+            // theme button (and never leaves the developer's preference flipped).
+            string forced = Environment.GetEnvironmentVariable("RH_THEME");
+            if (!string.IsNullOrEmpty(forced))
+                _dark = forced.Equals("dark", StringComparison.OrdinalIgnoreCase);
             ApplyPalette();
         }
 

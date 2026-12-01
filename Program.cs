@@ -412,6 +412,12 @@ namespace RemoteHub
             // ConPTY sftp path (including password auth on old OpenSSH builds).
             if (Environment.GetEnvironmentVariable("RH_SSH_LIVE_FILES") != "1")
                 f.UseDemoFiles();
+            if (DemoMode)
+            {
+                // No shell at all: canned transcript, invented account/hostname.
+                f.UseDemoFiles();
+                f.DemoScreen = SshWorkbench.BuildDemoTranscript(c.UserName, "build-01");
+            }
             f.Shown += delegate
             {
                 System.Windows.Forms.Timer inject = new System.Windows.Forms.Timer { Interval = 2600 };
@@ -420,7 +426,7 @@ namespace RemoteHub
                     inject.Stop();
                     inject.Dispose();
                     VtTerminal term = (VtTerminal)GetField(f, "_term");
-                    if (term != null) term.SendCommand("ls -la");
+                    if (term != null && f.DemoScreen == null) term.SendCommand("ls -la");
                 };
                 inject.Start();
 
@@ -491,6 +497,11 @@ namespace RemoteHub
             SshWorkbench f = new SshWorkbench(c);
             if (Environment.GetEnvironmentVariable("RH_SSH_LIVE_FILES") != "1")
                 f.UseDemoFiles();
+            if (DemoMode)
+            {
+                f.UseDemoFiles();
+                f.DemoScreen = SshWorkbench.BuildDemoTranscript(c.UserName, "build-01");
+            }
             f.Shown += delegate
             {
                 // Give the shell a command so the top half shows real ANSI output.
@@ -500,7 +511,7 @@ namespace RemoteHub
                     inject.Stop();
                     inject.Dispose();
                     VtTerminal term = (VtTerminal)GetField(f, "_term");
-                    if (term != null) term.SendCommand("ls -la");
+                    if (term != null && f.DemoScreen == null) term.SendCommand("ls -la");
                 };
                 inject.Start();
 
@@ -1521,6 +1532,17 @@ namespace RemoteHub
                     g.CopyFromScreen(r.Location, Point.Empty, r.Size);
                 bmp.Save(path, ImageFormat.Png);
             }
+        }
+
+        /// <summary>
+        /// RH_DEMO=1 swaps every screenshot input for fabricated data: the host
+        /// list comes from ConnectionStore.CreateDemo(), RDP tabs never dial, and
+        /// the SSH terminal shows a canned transcript. Published images therefore
+        /// never carry a real address, account or host name.
+        /// </summary>
+        internal static bool DemoMode
+        {
+            get { return Environment.GetEnvironmentVariable("RH_DEMO") == "1"; }
         }
 
         internal static void Log(string tag, Exception ex)
