@@ -41,13 +41,19 @@ RemoteHub 走第三条路：**直接用 Windows 自带的 RDP ActiveX 控件（`
 
 ### 主界面
 
-主机台账在左侧，会话在工作区，顶部是菜单栏与工具栏。
+主机台账在左侧，会话在工作区，顶部是一条 48px 的单行顶栏：品牌 · 命令图标 · 快速连接 · 主题 / 帮助 · 窗口按钮。原先的三层（标题栏 / 菜单栏 / 工具栏）已经压成一层。
 
 ![主界面](docs/screenshot-main.png)
 
+### 命令面板（Ctrl K）
+
+菜单栏里的全部命令和台账里的全部主机都在同一个搜索框里：输入命令名或主机名即时过滤，Enter 执行。
+
+![命令面板](docs/screenshot-palette.png)
+
 ### 会话与标签页
 
-每个远程连接占一个标签页，圆点表示在线状态。
+每个远程连接占一个标签页。圆点是协议色：靛蓝 = RDP 桌面，青绿 = SSH 终端；颜色变淡表示未连接。
 
 ![会话标签](docs/screenshot-session.png)
 
@@ -160,7 +166,7 @@ build.bat anycpu
 build-release.bat
 ```
 
-产物输出到 `dist/`：安装包 `RemoteHub-1.10.1-Setup.exe` 与绿色版 `RemoteHub-1.10.1-Portable.zip`。
+产物输出到 `dist/`：安装包 `RemoteHub-1.11.0-Setup.exe` 与绿色版 `RemoteHub-1.11.0-Portable.zip`。
 
 ### 方式三：用 Visual Studio 打开
 

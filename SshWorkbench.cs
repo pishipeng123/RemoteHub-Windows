@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
 namespace RemoteHub
@@ -25,9 +26,8 @@ namespace RemoteHub
         private readonly SshFileManager _files;
         private readonly SplitContainer _split;
         private readonly Panel _header;
-        private readonly Label _title;
         private readonly Label _status;
-        private readonly RhButton _btnLayout, _btnReconnect, _btnFontUp, _btnFontDown;
+        private readonly RhButton _btnLayout, _btnReconnect, _btnFontUp, _btnFontDown, _btnMore;
         private bool _layingOut;
         private bool _sideBySide;
         // An embedded Form never raises Shown, so the shell is launched through
@@ -51,36 +51,24 @@ namespace RemoteHub
             catch { }
 
             // ---- header -------------------------------------------------
+            // 44px 会话头：终端徽标 + user@host :port + 两个标签 + 右侧操作。
+            // 与设计稿 .ssh-h 一致；不再是「SSH 工作台 · 用户@主机 · 端口 22」一行长文。
             _header = new Panel();
             Panel header = _header;
             header.Dock = DockStyle.Top;
-            header.Height = 46;
-            header.BackColor = Ui.Card;
-            header.Paint += delegate(object s, PaintEventArgs e)
-            {
-                using (Pen p = new Pen(Ui.Border))
-                    e.Graphics.DrawLine(p, 0, header.Height - 1, header.Width, header.Height - 1);
-            };
+            header.Height = 44;
+            header.BackColor = Ui.Panel;
+            header.Paint += Header_Paint;
 
-            _title = new Label
-            {
-                Text = "SSH 工作台  ·  " + _c.SshTarget + "  ·  端口 " + _c.Port,
-                Location = new Point(16, 12),
-                Size = new Size(500, 24),
-                Font = Ui.NewF(10F, FontStyle.Bold),
-                ForeColor = Ui.Text,
-                BackColor = Color.Transparent,
-                AutoEllipsis = true
-            };
-            header.Controls.Add(_title);
-
-            _btnLayout = MakeHeaderButton("切换布局", UiIcon.Grid, 96);
-            _btnReconnect = MakeHeaderButton("重连", UiIcon.Refresh, 64);
+            _btnLayout = MakeHeaderButton("上下布局", UiIcon.Square, 92);
+            _btnReconnect = MakeHeaderButton("重连", UiIcon.Refresh, 74);
             _btnFontUp = MakeHeaderButton("A+", UiIcon.None, 40);
             _btnFontDown = MakeHeaderButton("A-", UiIcon.None, 40);
+            _btnMore = new RhButton { Text = "", Icon = UiIcon.More, Kind = RhButtonKind.Icon, Size = new Size(26, 26) };
 
             header.Controls.Add(_btnFontDown);
             header.Controls.Add(_btnFontUp);
+            header.Controls.Add(_btnMore);
             header.Controls.Add(_btnReconnect);
             header.Controls.Add(_btnLayout);
             LayoutHeader();
@@ -89,6 +77,7 @@ namespace RemoteHub
 
             _btnLayout.Click += delegate { ToggleLayout(); };
             _btnReconnect.Click += delegate { ReconnectSession(); };
+            _btnMore.Click += delegate { ShowMoreMenu(); };
             _btnFontUp.Click += delegate { _term.SetFontSize(_term.FontSize + 1F); _term.Focus(); };
             _btnFontDown.Click += delegate { _term.SetFontSize(_term.FontSize - 1F); _term.Focus(); };
 
@@ -223,8 +212,8 @@ namespace RemoteHub
 
         private RhButton MakeHeaderButton(string text, UiIcon icon, int width)
         {
-            RhButton b = Dlg.Button(text, icon, RhButtonKind.Ghost, width);
-            b.Size = new Size(width, 30);
+            RhButton b = Dlg.Button(text, icon, RhButtonKind.Tool, width);
+            b.Size = new Size(width, 26);
             // LayoutHeader() owns the position; an Anchor=Right here would fight
             // it as soon as the docked header changes width.
             b.Anchor = AnchorStyles.Top | AnchorStyles.Left;
@@ -237,36 +226,96 @@ namespace RemoteHub
             _layingOut = true;
             try
             {
-                RhButton[] order = { _btnFontUp, _btnFontDown, _btnReconnect, _btnLayout };
-                int right = _header.Width - 14;
-                for (int i = 0; i < order.Length; i++)
-                {
-                    RhButton b = order[i];
-                    if (b == null) continue;
-                    if (i == 2) right -= 6;
-                    Point p = new Point(right - b.Width, 8);
-                    if (b.Location != p) b.Location = p;
-                    right -= b.Width + 6;
-                }
-                int titleWidth = Math.Max(180, right - 16);
-                if (_title != null && _title.Width != titleWidth)
-                    _title.Width = titleWidth;
+                int right = _header.Width - 12;
+                if (_btnMore != null) { _btnMore.Location = new Point(right - 26, 9); right -= 30; }
+                if (_btnReconnect != null) { _btnReconnect.Size = new Size(74, 26); _btnReconnect.Location = new Point(right - 74, 9); right -= 76; }
+                if (_btnLayout != null) { _btnLayout.Size = new Size(92, 26); _btnLayout.Location = new Point(right - 92, 9); right -= 94; }
+                // 字号按钮收进「更多」菜单（设计稿的会话头只有三个操作）。
+                if (_btnFontUp != null) _btnFontUp.Visible = false;
+                if (_btnFontDown != null) _btnFontDown.Visible = false;
+                _header.Invalidate();
             }
             finally { _layingOut = false; }
         }
 
-        // ==================================================================
-        // Split layout
-        // ==================================================================
+        /// <summary>会话头：终端徽标 · user@host :port · 协议与认证标签。</summary>
+        private void Header_Paint(object sender, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            using (SolidBrush bg = new SolidBrush(Ui.Panel)) g.FillRectangle(bg, _header.ClientRectangle);
 
-        /// <summary>Default: files below. Toggled: files on the left.</summary>
+            Rectangle av = new Rectangle(12, (_header.Height - 24) / 2, 24, 24);
+            using (SolidBrush b = new SolidBrush(Ui.SshSoft)) Ui.FillRound(g, b, av, 6);
+            Ui.DrawIcon(g, UiIcon.Terminal, new Rectangle(av.Left + 6, av.Top + 6, 12, 12), Ui.Ssh, 1.7f);
+
+            string user = string.IsNullOrEmpty(_c.UserName) ? "root" : _c.UserName;
+            string title = user + "@" + _c.Host;
+            Font tf = Ui.PxBold(11.5F);
+            int x = av.Right + 8;
+            int tw = TextRenderer.MeasureText(title, tf).Width;
+            TextRenderer.DrawText(g, title, tf,
+                new Rectangle(x, 0, tw + 4, _header.Height), Ui.Text,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            x += tw + 2;
+            string port = ":" + _c.Port;
+            int pw = TextRenderer.MeasureText(port, Ui.PxMono(10.5F)).Width;
+            TextRenderer.DrawText(g, port, Ui.PxMono(10.5F),
+                new Rectangle(x, 0, pw + 3, _header.Height), Ui.Text3,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            x += pw + 10;
+
+            int limit = (_btnLayout != null ? _btnLayout.Left : _header.Width) - 10;
+            DrawTag(g, ref x, limit, "SSH", false);
+            DrawTag(g, ref x, limit, string.IsNullOrEmpty(_c.KeyFile) ? "密码认证" : "密钥认证", true);
+
+            using (Pen p = new Pen(Ui.Line))
+                g.DrawLine(p, 0, _header.Height - 1, _header.Width, _header.Height - 1);
+        }
+
+        /// <summary>标签胶囊：中性标签只有描边，强调标签用青绿底。</summary>
+        private static void DrawTag(Graphics g, ref int x, int limit, string text, bool accent)
+        {
+            Font f = Ui.Px(9.5F);
+            int w = TextRenderer.MeasureText(text, f).Width + 12;
+            if (x + w > limit) return;
+            Rectangle r = new Rectangle(x, 12, w, 16);
+            if (accent)
+            {
+                using (SolidBrush b = new SolidBrush(Ui.SshSoft)) Ui.FillRound(g, b, r, 4);
+                using (Pen p = new Pen(Color.FromArgb(80, Ui.Ssh))) Ui.DrawRound(g, p, r, 4);
+            }
+            else
+            {
+                using (Pen p = new Pen(Ui.Line)) Ui.DrawRound(g, p, r, 4);
+            }
+            TextRenderer.DrawText(g, text, f, r, accent ? Ui.Ssh : Ui.Text3,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            x = r.Right + 6;
+        }
+
+        private void ShowMoreMenu()
+        {
+            ContextMenuStrip m = new ContextMenuStrip { Renderer = new UiToolStripRenderer(), Font = Ui.NewF(9F) };
+            m.Items.Add("右终端 / 左文件", null, delegate { if (!_sideBySide) ToggleLayout(); });
+            m.Items.Add("上终端 / 下文件", null, delegate { if (_sideBySide) ToggleLayout(); });
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add("放大字号", null, delegate { _term.SetFontSize(_term.FontSize + 1F); _term.Focus(); });
+            m.Items.Add("缩小字号", null, delegate { _term.SetFontSize(_term.FontSize - 1F); _term.Focus(); });
+            m.Items.Add("重置字号", null, delegate { _term.SetFontSize(10F); _term.Focus(); });
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add("清屏", null, delegate { try { _term.ClearScreen(); } catch { } });
+            m.Show(_btnMore, new Point(0, _btnMore.Height + 4));
+        }
+
         private void ToggleLayout()
         {
             _sideBySide = !_sideBySide;
             ApplySplitLayout();
             _term.Focus();
             SetStatus(_sideBySide
-                ? "文件列表已移到左侧一栏  ·  拖动分隔条可调宽度"
+                ? "文件列表已移到右侧一栏  ·  拖动分隔条可调宽度"
                 : "文件列表已移到下方一栏  ·  拖动分隔条可调高度");
         }
 
@@ -296,6 +345,7 @@ namespace RemoteHub
             try { _split.FixedPanel = _sideBySide ? FixedPanel.Panel1 : FixedPanel.Panel2; }
             catch { }
 
+            // 默认：终端在上、文件在下（设计稿 03 屏）。
             Put(_split.Panel1, _sideBySide ? (Control)_files : (Control)_term);
             Put(_split.Panel2, _sideBySide ? (Control)_term : (Control)_files);
 
@@ -307,11 +357,8 @@ namespace RemoteHub
             }
             else
             {
-                // Bottom rail: roughly 42% of the height, never below ~5 rows of
-                // files (the rail carries a title row, an address bar and a
-                // toolbar, so ~130px is chrome) and never so tall that the
-                // terminal is squeezed.
-                int rail = Math.Max(240, Math.Min(460, (int)(span * 0.42)));
+                // Bottom rail: 42% of the height, never below ~5 file rows.
+                int rail = Math.Max(240, Math.Min(460, (int)(span * 0.48)));
                 wanted = span - _split.SplitterWidth - rail;
             }
             int max = span - _split.SplitterWidth - _split.Panel2MinSize;

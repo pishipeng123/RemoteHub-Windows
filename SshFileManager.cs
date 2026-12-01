@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Threading;
 using System.Windows.Forms;
@@ -58,7 +59,11 @@ namespace RemoteHub
 
         private SplitContainer _split;
         private Panel _compactTitle;
-        private RhButton _compactRefresh, _compactHelp;
+        private RhButton _compactRefresh, _compactUp, _compactMore;
+        private Panel _fileFoot;
+        private readonly List<Rectangle> _crumbRects = new List<Rectangle>();
+        private readonly List<string> _crumbPaths = new List<string>();
+        private int _crumbHover = -1;
         private readonly List<RhButton> _compactTools = new List<RhButton>();
 
         /// <summary>When embedded in SshWorkbench, switch to its terminal view instead
@@ -238,35 +243,29 @@ namespace RemoteHub
         /// </summary>
         private void BuildCompactUi()
         {
+            // 38px 文件区头：图标 + 标题 + 面包屑 + 右侧图标按钮（设计稿 .fh）。
             _compactTitle = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 34,
-                BackColor = Ui.Card
+                Height = 38,
+                BackColor = Ui.Panel
             };
-            _compactTitle.Paint += delegate(object s, PaintEventArgs e)
-            {
-                using (Pen p = new Pen(Ui.Border))
-                    e.Graphics.DrawLine(p, 0, _compactTitle.Height - 1,
-                                        _compactTitle.Width, _compactTitle.Height - 1);
-            };
-            Label cap = new Label
-            {
-                Text = "Linux 文件",
-                Location = new Point(10, 8),
-                Size = new Size(150, 20),
-                Font = Ui.NewF(9F, FontStyle.Bold),
-                ForeColor = Ui.Text,
-                BackColor = Color.Transparent
-            };
-            _compactRefresh = Dlg.Button("刷新", UiIcon.Refresh, RhButtonKind.Ghost, 76);
-            _compactHelp = Dlg.Button("帮助", UiIcon.Help, RhButtonKind.Ghost, 76);
-            _compactRefresh.Size = new Size(76, 26);
-            _compactHelp.Size = new Size(76, 26);
-            _compactRefresh.Anchor = _compactHelp.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            _compactTitle.Paint += CompactHeader_Paint;
+            _compactTitle.MouseDown += CompactHeader_MouseDown;
+            _compactTitle.MouseMove += CompactHeader_MouseMove;
+            _compactTitle.MouseLeave += delegate { _crumbHover = -1; _compactTitle.Invalidate(); };
+
+            _compactRefresh = new RhButton { Text = "", Icon = UiIcon.Refresh, Kind = RhButtonKind.Icon, Size = new Size(26, 26) };
+            _compactMore = new RhButton { Text = "", Icon = UiIcon.More, Kind = RhButtonKind.Icon, Size = new Size(26, 26) };
+            _compactUp = new RhButton { Text = "", Icon = UiIcon.ArrowUp, Kind = RhButtonKind.Icon, Size = new Size(26, 26) };
+
             _compactRefresh.Click += delegate { RefreshRemote(); };
-            _compactHelp.Click += delegate { ShowAuthHelp(); };
-            _compactTitle.Controls.AddRange(new Control[] { cap, _compactRefresh, _compactHelp });
+            _compactUp.Click += delegate { NavigateRemote(ParentRemote()); };
+            _compactMore.Click += delegate { ShowFileMenu(); };
+
+            _compactTitle.Controls.Add(_compactRefresh);
+            _compactTitle.Controls.Add(_compactUp);
+            _compactTitle.Controls.Add(_compactMore);
             LayoutCompactTitle();
             _compactTitle.Resize += delegate { LayoutCompactTitle(); };
 
@@ -275,29 +274,209 @@ namespace RemoteHub
                 Dock = DockStyle.Fill,
                 Orientation = Orientation.Vertical,
                 SplitterWidth = 4,
-                BackColor = Ui.Border,
+                BackColor = Ui.Line,
                 Panel1MinSize = 0,
                 Panel2MinSize = 0
             };
-            _split.Panel1.BackColor = Ui.CardAlt;
-            _split.Panel2.BackColor = Ui.CardAlt;
+            _split.Panel1.BackColor = Ui.Bg;
+            _split.Panel2.BackColor = Ui.Bg;
             BuildPane(_split.Panel1, false);
             BuildPane(_split.Panel2, true);
             _split.Panel1Collapsed = true;
 
+            // 34px 底部操作条：上传 / 下载 / 新建 / 删除 + 右侧提示（设计稿 .ffoot）。
+            _fileFoot = new Panel { Dock = DockStyle.Bottom, Height = 34, BackColor = Ui.Panel2 };
+            _fileFoot.Paint += delegate(object s2, PaintEventArgs e2)
+            {
+                Graphics g2 = e2.Graphics;
+                g2.SmoothingMode = SmoothingMode.AntiAlias;
+                g2.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+                using (Pen p = new Pen(Ui.Line)) g2.DrawLine(p, 0, 0, _fileFoot.Width, 0);
+                // 设计稿 .ffoot 右端的一行说明：拖拽是最省事的上传方式，写在按钮旁边。
+                TextRenderer.DrawText(g2, "可直接从资源管理器拖入上传", Ui.Px(10F),
+                    new Rectangle(_fileFoot.Width - 200, 0, 190, _fileFoot.Height), Ui.Text3,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            };
+            _fileFoot.Controls.Add(FootButton("上传", UiIcon.Upload, delegate { UploadSelected(); }));
+            _fileFoot.Controls.Add(FootButton("下载", UiIcon.Download, delegate { DownloadSelected(); }));
+            _fileFoot.Controls.Add(FootButton("新建", UiIcon.Plus, delegate { RemoteMkdir(); }));
+            _fileFoot.Controls.Add(FootButton("删除", UiIcon.Trash, delegate { RemoteDelete(); }));
+            _fileFoot.Resize += delegate
+            {
+                int x = 6;
+                foreach (Control c in _fileFoot.Controls)
+                {
+                    c.Location = new Point(x, 4);
+                    x += c.Width + 2;
+                }
+            };
+
             Controls.Add(_split);
+            Controls.Add(_fileFoot);
             Controls.Add(_compactTitle);
+        }
+
+        private RhButton FootButton(string text, UiIcon icon, EventHandler h)
+        {
+            int tw = TextRenderer.MeasureText(text, Ui.Px(11.5F)).Width;
+            RhButton b = new RhButton
+            {
+                Text = text,
+                Icon = icon,
+                Kind = RhButtonKind.Tool,
+                Size = new Size(tw + 40, 26)
+            };
+            b.Click += h;
+            return b;
+        }
+
+        /// <summary>面包屑：root › home › admin，点任一级即跳转。</summary>
+        private List<KeyValuePair<string, string>> Crumbs()
+        {
+            List<KeyValuePair<string, string>> list = new List<KeyValuePair<string, string>>();
+            string dir = _remoteDir ?? ".";
+            if (dir == "." || dir == "" || dir == "~")
+            {
+                list.Add(new KeyValuePair<string, string>("~", "."));
+                return list;
+            }
+            string[] parts = dir.Trim('/').Split(new char[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            if (dir.StartsWith("/"))
+            {
+                list.Add(new KeyValuePair<string, string>("root", "/"));
+                string acc = "";
+                foreach (string part in parts)
+                {
+                    acc += "/" + part;
+                    list.Add(new KeyValuePair<string, string>(part, acc));
+                }
+            }
+            else
+            {
+                list.Add(new KeyValuePair<string, string>("~", "."));
+                string acc = "";
+                foreach (string part in parts)
+                {
+                    acc = acc.Length == 0 ? part : acc + "/" + part;
+                    list.Add(new KeyValuePair<string, string>(part, acc));
+                }
+            }
+            return list;
+        }
+
+        private string ParentRemote()
+        {
+            string dir = _remoteDir ?? ".";
+            if (dir == "." || dir == "/" || dir == "") return ".";
+            int cut = dir.TrimEnd('/').LastIndexOf('/');
+            if (cut <= 0) return "/";
+            return dir.Substring(0, cut);
+        }
+
+        private void CompactHeader_Paint(object sender, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            using (SolidBrush bg = new SolidBrush(Ui.Panel)) g.FillRectangle(bg, _compactTitle.ClientRectangle);
+
+            Ui.DrawIcon(g, UiIcon.Folder, new Rectangle(12, 12, 14, 14), Ui.Text2, 1.6f);
+            TextRenderer.DrawText(g, "远程文件", Ui.PxBold(10.5F),
+                new Rectangle(32, 0, 70, _compactTitle.Height), Ui.Text2,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+
+            // 面包屑容器：一条内凹的浅底槽，宽度贴合内容（设计稿 .crumbs 不拉伸）。
+            int avail = _compactRefresh.Left - 8 - 100;
+            List<KeyValuePair<string, string>> crumbs = Crumbs();
+            Font cf = Ui.PxMono(10.5F);
+            int contentW = 8;
+            for (int i = 0; i < crumbs.Count; i++)
+            {
+                contentW += TextRenderer.MeasureText(crumbs[i].Key, cf).Width + 10;
+                if (i < crumbs.Count - 1) contentW += 13;
+            }
+            Rectangle bar = new Rectangle(100, 7, Math.Max(60, Math.Min(avail, contentW)), 24);
+            using (SolidBrush b = new SolidBrush(Ui.Panel2)) Ui.FillRound(g, b, bar, 6);
+            using (Pen p = new Pen(Ui.Line)) Ui.DrawRound(g, p, bar, 6);
+
+            _crumbRects.Clear();
+            _crumbPaths.Clear();
+            int cx = bar.Left + 4;
+            for (int i = 0; i < crumbs.Count; i++)
+            {
+                int tw = TextRenderer.MeasureText(crumbs[i].Key, cf).Width;
+                bool cur = i == crumbs.Count - 1;
+                Rectangle cell = new Rectangle(cx, bar.Top + 2, tw + 10, 20);
+                if (cell.Right > bar.Right - 2) break;
+                if (cur)
+                {
+                    using (SolidBrush b = new SolidBrush(Ui.Panel)) Ui.FillRound(g, b, cell, 4);
+                    using (Pen p = new Pen(Ui.Line)) Ui.DrawRound(g, p, cell, 4);
+                }
+                else if (i == _crumbHover)
+                {
+                    using (SolidBrush b = new SolidBrush(Ui.Hover)) Ui.FillRound(g, b, cell, 4);
+                }
+                TextRenderer.DrawText(g, crumbs[i].Key, cf, cell, cur ? Ui.Text : Ui.Text2,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                _crumbRects.Add(cell);
+                _crumbPaths.Add(crumbs[i].Value);
+                cx = cell.Right;
+                if (i < crumbs.Count - 1)
+                {
+                    Ui.DrawIcon(g, UiIcon.ChevRight, new Rectangle(cx + 1, bar.Top + 8, 10, 10), Ui.Text3, 1.6f);
+                    cx += 13;
+                }
+            }
+
+            using (Pen p = new Pen(Ui.Line))
+                g.DrawLine(p, 0, _compactTitle.Height - 1, _compactTitle.Width, _compactTitle.Height - 1);
+        }
+
+        private void CompactHeader_MouseMove(object sender, MouseEventArgs e)
+        {
+            int hit = -1;
+            for (int i = 0; i < _crumbRects.Count; i++)
+                if (_crumbRects[i].Contains(e.Location)) hit = i;
+            if (hit != _crumbHover)
+            {
+                _crumbHover = hit;
+                _compactTitle.Cursor = hit >= 0 ? Cursors.Hand : Cursors.Default;
+                _compactTitle.Invalidate();
+            }
+        }
+
+        private void CompactHeader_MouseDown(object sender, MouseEventArgs e)
+        {
+            for (int i = 0; i < _crumbRects.Count; i++)
+            {
+                if (!_crumbRects[i].Contains(e.Location)) continue;
+                if (i == _crumbRects.Count - 1) return;      // 当前目录，不重复加载
+                NavigateRemote(_crumbPaths[i]);
+                return;
+            }
+        }
+
+        private void ShowFileMenu()
+        {
+            ContextMenuStrip m = new ContextMenuStrip { Renderer = new UiToolStripRenderer(), Font = Ui.NewF(9F) };
+            m.Items.Add("上传文件…", null, delegate { UploadSelected(); });
+            m.Items.Add("下载选中项…", null, delegate { DownloadSelected(); });
+            m.Items.Add("新建文件夹…", null, delegate { RemoteMkdir(); });
+            m.Items.Add("删除选中项", null, delegate { RemoteDelete(); });
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add("刷新", null, delegate { RefreshRemote(); });
+            m.Items.Add("认证帮助", null, delegate { ShowAuthHelp(); });
+            m.Show(_compactMore, new Point(0, _compactMore.Height + 4));
         }
 
         private void LayoutCompactTitle()
         {
-            if (_compactTitle == null || _compactRefresh == null || _compactHelp == null) return;
+            if (_compactTitle == null || _compactRefresh == null) return;
             int right = _compactTitle.Width - 8;
-            Point help = new Point(right - _compactHelp.Width, 4);
-            if (_compactHelp.Location != help) _compactHelp.Location = help;
-            right -= _compactHelp.Width + 6;
-            Point refresh = new Point(right - _compactRefresh.Width, 4);
-            if (_compactRefresh.Location != refresh) _compactRefresh.Location = refresh;
+            if (_compactMore != null) { _compactMore.Location = new Point(right - 26, 6); right -= 28; }
+            if (_compactUp != null) { _compactUp.Location = new Point(right - 26, 6); right -= 28; }
+            if (_compactRefresh != null) _compactRefresh.Location = new Point(right - 26, 6);
         }
 
         private void BuildStandaloneUi()
@@ -416,17 +595,21 @@ namespace RemoteHub
                 list.SetBounds(0, 38, pane.Width, Math.Max(60, pane.Height - 38 - 40));
                 if (_compact && remote)
                 {
+                    // 紧凑模式已有自己的面包屑头与底部操作条，pane 内的路径栏
+                    // 和工具条必须让位，否则同一窗口会出现两套控件。
+                    pathBar.Visible = false;
+                    tools.Visible = false;
+                    list.SetBounds(0, 0, pane.Width, Math.Max(60, pane.Height));
+                }
+                if (_compact && remote)
+                {
                     // A narrow rail must fit all three columns without a
                     // horizontal scrollbar. Leave 24px for borders and for the
                     // vertical scrollbar that appears once the list is long.
                     LayoutCompactTools(tools);
                     int cols = Math.Max(160, pane.Width - 6);
-                    int sizeW = 62, timeW = 96;
-                    // In the wide bottom rail do not stretch 名称 across the
-                    // whole window (that pushes 大小/修改时间 to the far right).
-                    // Cap it so the three columns stay grouped on the left,
-                    // while a narrow rail still fits without a scrollbar.
-                    int nameW = Math.Max(90, Math.Min(460, cols - sizeW - timeW - 24));
+                    int sizeW = 84, timeW = 108;
+                    int nameW = Math.Max(120, cols - sizeW - timeW - 24);
                     list.Columns[0].Width = nameW;
                     list.Columns[1].Width = sizeW;
                     list.Columns[2].Width = timeW;
@@ -602,9 +785,16 @@ namespace RemoteHub
             lv.ForeColor = Ui.Text;
             lv.Font = Ui.NewF(9F);
             lv.HeaderStyle = ColumnHeaderStyle.Nonclickable;
-            lv.Columns.Add("名称", _compact ? 130 : 250);
-            lv.Columns.Add("大小", _compact ? 62 : 88);
-            lv.Columns.Add("修改时间", _compact ? 96 : 140);
+            lv.Columns.Add("名称", _compact ? 260 : 250);
+            lv.Columns.Add("大小", _compact ? 84 : 88);
+            lv.Columns.Add("修改时间", _compact ? 108 : 140);
+            if (_compact)
+            {
+                // Details 模式没有 RowHeight，用一个小图标位把行撑到 29px。
+                lv.SmallImageList = new ImageList { ImageSize = new Size(1, 25) };
+                lv.Font = Ui.NewF(8.625F);
+                lv.BackColor = Ui.Panel;
+            }
             lv.DrawColumnHeader += DrawHeader;
             lv.DrawItem += DrawRow;
             lv.DrawSubItem += DrawCell;
@@ -613,17 +803,18 @@ namespace RemoteHub
 
         private static void DrawHeader(object sender, DrawListViewColumnHeaderEventArgs e)
         {
-            using (SolidBrush b = new SolidBrush(Ui.Card))
+            using (SolidBrush b = new SolidBrush(Ui.Panel2))
                 e.Graphics.FillRectangle(b, e.Bounds);
-            using (Pen p = new Pen(Ui.Border))
+            using (Pen p = new Pen(Ui.Line))
                 e.Graphics.DrawLine(p, e.Bounds.Left, e.Bounds.Bottom - 1,
                                     e.Bounds.Right, e.Bounds.Bottom - 1);
-            TextRenderer.DrawText(e.Graphics, e.Header.Text, Ui.F(9F),
-                new Rectangle(e.Bounds.Left + 8, e.Bounds.Top,
-                              e.Bounds.Width - 12, e.Bounds.Height),
-                Ui.TextMuted,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
-                TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+            bool right = e.ColumnIndex > 0;
+            TextRenderer.DrawText(e.Graphics, e.Header.Text, Ui.Px(10F),
+                new Rectangle(e.Bounds.Left + (right ? 0 : 8), e.Bounds.Top,
+                              e.Bounds.Width - 8, e.Bounds.Height),
+                Ui.Text3,
+                (right ? TextFormatFlags.Right : TextFormatFlags.Left) |
+                TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
         }
 
         /// <summary>
@@ -638,8 +829,11 @@ namespace RemoteHub
             e.DrawDefault = false;
             ListView lv = sender as ListView;
             if (lv == null) return;
-            using (SolidBrush b = new SolidBrush(e.Item.Selected ? Ui.AccentSoft : Ui.Surface))
-                e.Graphics.FillRectangle(b, e.Bounds);
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            using (SolidBrush b = new SolidBrush(e.Item.Selected ? Ui.AccentSoft : Ui.Panel))
+                g.FillRectangle(b, e.Bounds);
 
             int x = e.Bounds.Left;
             int n = Math.Min(lv.Columns.Count, e.Item.SubItems.Count);
@@ -647,23 +841,26 @@ namespace RemoteHub
             {
                 int w = lv.Columns[i].Width;
                 if (w <= 0) break;
-                Rectangle text = new Rectangle(x + 8, e.Bounds.Top,
-                                               Math.Max(8, w - 12), e.Bounds.Height);
                 if (i == 0)
                 {
                     RowInfo ri = e.Item.Tag as RowInfo;
-                    Rectangle icon = new Rectangle(x + 6, e.Bounds.Top + 2, 15, 15);
-                    Ui.DrawIcon(e.Graphics,
-                        (ri != null && ri.IsDirectory) ? UiIcon.Folder : UiIcon.Link,
-                        icon, Ui.TextMuted);
-                    text.X += 20;
-                    text.Width = Math.Max(8, text.Width - 20);
+                    bool dir = ri != null && ri.IsDirectory;
+                    Rectangle icon = new Rectangle(x + 13, e.Bounds.Top + (e.Bounds.Height - 15) / 2, 15, 15);
+                    Ui.DrawIcon(g, dir ? UiIcon.Folder : UiIcon.Link, icon,
+                        dir ? Ui.Accent : Ui.Text3, 1.6f);
+                    TextRenderer.DrawText(g, e.Item.SubItems[0].Text, Ui.Px(11.5F),
+                        new Rectangle(x + 34, e.Bounds.Top, Math.Max(8, w - 40), e.Bounds.Height), Ui.Text,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                        TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
                 }
-                TextRenderer.DrawText(e.Graphics, e.Item.SubItems[i].Text, Ui.F(9F),
-                    text, Ui.Text,
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
-                    TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis |
-                    TextFormatFlags.SingleLine);
+                else
+                {
+                    // 大小 / 修改时间：右对齐、等宽字体、次要色 —— 与设计稿 .frow .r 一致。
+                    TextRenderer.DrawText(g, e.Item.SubItems[i].Text, Ui.PxMono(10F),
+                        new Rectangle(x, e.Bounds.Top, Math.Max(8, w - 13), e.Bounds.Height), Ui.Text3,
+                        TextFormatFlags.Right | TextFormatFlags.VerticalCenter |
+                        TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+                }
                 x += w;
             }
         }

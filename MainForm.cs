@@ -39,19 +39,18 @@ namespace RemoteHub
         private readonly Dictionary<TabPage, Session> _sessions = new Dictionary<TabPage, Session>();
 
         private Panel _header, _toolBar, _menuBar;
-        private readonly List<string> _menuTitles = new List<string>();
-        private readonly List<ContextMenuStrip> _menuPopups = new List<ContextMenuStrip>();
+        private readonly List<string> _menuTitles = new List<string>();        private readonly List<ContextMenuStrip> _menuPopups = new List<ContextMenuStrip>();
         private int _menuHover = -1;
         private int _menuOpen = -1;
         private bool _menuArmed = true;
         private ToolTip _tip;
-        private RhButton _btnTheme, _btnHelp, _btnMore;
+        private RhButton _btnTheme, _btnMore;
+        private Panel _cmdWrap, _livePill;
         private CapButton _btnMin, _btnMax, _btnClose;
         private ContextMenuStrip _moreMenu;
         private readonly List<RhButton> _toolButtons = new List<RhButton>();
         private readonly List<bool> _sepFlags = new List<bool>();
         private readonly List<int> _seps = new List<int>();
-        private Panel _badge;
         private int _onlineCount;
 
         // ---- 1.3.0: quick connect, reachability probes, grid, screenshot, vault ----
@@ -68,19 +67,24 @@ namespace RemoteHub
         private VaultConfig _vault;
         private VaultLock _lock;
 
-        private Panel _sideHead, _sideFoot, _searchWrap, _searchBox;
+        private Panel _sideHead, _sideFoot, _searchWrap, _searchBox, _segBar;
         private Label _sideCount;
-        private RhButton _btnSideImport;
+        private RhButton _btnSideImport, _btnSideNew;
+        private int _segIndex;                 // 0 全部 · 1 在线 · 2 SSH
+        private int _hoverSeg = -1;
         private TreeView _tree;
         private Label _treeEmpty;
         private TextBox _search;
         private TreeNode _hoverNode;
 
         private RhTabControl _tabs;
+        private Panel _strip;           // 空态（0 个标签）时自己托管的标签带
         private Panel _welcome;
+        private readonly Dictionary<string, DateTime> _lastUse = new Dictionary<string, DateTime>();
         private int _hoverTab = -1;     // pill whose "×" is under the cursor
         private int _hoverBody = -1;    // pill body under the cursor
         private bool _hoverAdd;         // the "+" button under the cursor
+        private int _hoverTabsBtn;      // 0 none · 1 宫格 · 2 更多
 
         private Panel _statusBar;
         private Label _lblMsg;
@@ -103,10 +107,12 @@ namespace RemoteHub
             this.Font = Ui.NewF(9F);
 
             // Frameless shell: the title bar is painted by us, so the window can be rounded
-            // and the chrome can match the palette exactly.
+            // and the chrome can match the palette exactly. No 1px insets and no window
+            // BackColor border — the design has neither, and a square ring around a rounded
+            // frame is exactly what made the shell look wrong next to the mock.
             this.FormBorderStyle = FormBorderStyle.None;
-            this.Padding = new Padding(1);
-            this.BackColor = Ui.Border;
+            this.Padding = new Padding(0);
+            this.BackColor = Ui.Bg;
             this.DoubleBuffered = true;
             try { this.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
             catch { }
@@ -153,7 +159,7 @@ namespace RemoteHub
             _fitTimer.Tick += delegate { _fitTimer.Stop(); ApplyFitToCurrent(); };
 
             SyncFitUi();
-            SetStatus("就绪");
+            SetStatus("就绪 · 台账已加载");
 
             // Reachability probes run off the UI thread; the tree just repaints on results.
             _probeTimer = new Timer { Interval = 30000 };
@@ -190,6 +196,13 @@ namespace RemoteHub
             split.Dock = DockStyle.Fill;
             split.BackColor = Ui.Border;
             split.SplitterWidth = 1;
+            // The design has a fixed 250px navigation column. Without a FixedPanel the
+            // SplitContainer redistributes proportionally on every resize, so shrinking the
+            // window from 1280 to 1120 quietly squeezed the sidebar to 218px and shifted
+            // every row, the search field and the empty-state card out of place.
+            split.FixedPanel = FixedPanel.Panel1;
+            split.IsSplitterFixed = true;
+            split.Panel1.MinimumSize = new Size(SideWidth, 0);
             split.Panel1.BackColor = Ui.Sidebar;
             split.Panel1.Tag = "sidepanel";
             split.Panel2.BackColor = Ui.Surface;
@@ -203,22 +216,33 @@ namespace RemoteHub
             split.Panel1.Controls.Add(_treeEmpty);            // Fill overlay
             split.Panel1.Controls.Add(_sideFoot);            // Bottom
             split.Panel1.Controls.Add(_searchWrap);          // Top
+            split.Panel1.Controls.Add(_segBar);              // Top（全部 / 在线 / SSH）
             split.Panel1.Controls.Add(_sideHead);            // Top (outermost)
+            // The mock's status bar spans only the workspace column — the navigation
+            // column runs all the way to the bottom edge, so its own footer sits level
+            // with the status bar instead of stacking on top of it.
+            //
+            // 停靠顺序必须「Fill 先加、边缘后加」：WinForms 是从 z 序最后面往前排布的，
+            // 先加的 Fill 才会最后排布、自动让开 Bottom/Top。这里原来把状态栏加在最前，
+            // 于是 Fill 的 TabControl 抢走了整个 704px，一路伸到窗口底边、被状态栏盖住
+            // 28px —— 远程桌面会话又正好按 host.ClientSize 建分辨率，底部（任务栏）就
+            // 被状态栏压住了。
             split.Panel2.Controls.Add(_tabs);                // Fill
             split.Panel2.Controls.Add(_welcome);             // Fill overlay
             split.Panel2.Controls.Add(_grid);                // Fill, hidden unless grid mode
+            split.Panel2.Controls.Add(_statusBar);           // Bottom
+            split.Panel2.Controls.Add(_strip);               // Top（空态标签带）
+            split.Panel2.Resize += delegate { LayoutWelcome(); };
 
             this.Controls.Add(split);        // Fill
-            this.Controls.Add(_statusBar);   // Bottom
-            this.Controls.Add(_toolBar);     // Top (command bar)
-            this.Controls.Add(_menuBar);     // Top (menu bar)
-            this.Controls.Add(_header);      // Top (title bar, outermost)
+            this.Controls.Add(_toolBar);     // Top（第二行：命令）
+            this.Controls.Add(_header);      // Top（第一行：品牌 / 命令条 / 状态 / 窗口按钮）
 
             this.Shown += delegate
             {
                 // Navigation column matches the design spec: 220px gives two-line
                 // host rows and the search field comfortable breathing room.
-                try { split.SplitterDistance = 220; } catch { }
+                try { split.SplitterDistance = SideWidth; } catch { }
                 LayoutHeader();
                 LayoutSidebar();
                 LayoutWelcome();
@@ -227,21 +251,44 @@ namespace RemoteHub
 
         private void BuildHeader()
         {
-            _header = new Panel { Dock = DockStyle.Top, Height = 36, BackColor = Ui.TopBar, Tag = "topbar" };
+            _header = new Panel { Dock = DockStyle.Top, Height = ChromeHeight, BackColor = Ui.Panel, Tag = "panel" };
             _header.Paint += TitleBar_Paint;
             _header.MouseDown += TitleBar_MouseDown;
             _header.DoubleClick += delegate { ToggleMaximize(); };
+
+            // 顶栏只有三块：品牌（左）· 命令条（中）· 在线状态 + 窗口按钮（右）。
+            // 命令条整块是一个点击区，点开命令面板（Ctrl K）。这里刻意不放 TextBox：
+            // 设计稿这一行没有光标，输入全部发生在面板里，出现两个焦点就是错的。
+            _cmdWrap = new Panel
+            {
+                Size = new Size(400, 31),
+                BackColor = Ui.Panel2,
+                Cursor = Cursors.Hand,
+                Tag = "cmdwrap"
+            };
+            _cmdWrap.Paint += CmdWrap_Paint;
+            _cmdWrap.Click += delegate { ShowCommandPalette(); };
+            _header.Controls.Add(_cmdWrap);
+
+            // 在线状态胶囊：有会话时显示协议与在线数，没有会话时显示「未连接」。
+            _livePill = new Panel
+            {
+                Size = new Size(104, 24),
+                BackColor = Ui.Panel2,
+                Cursor = Cursors.Default,
+                Tag = "pill"
+            };
+            _livePill.Paint += LivePill_Paint;
+            _header.Controls.Add(_livePill);
 
             _btnTheme = new RhButton
             {
                 Text = "",
                 Icon = Ui.Dark ? UiIcon.Sun : UiIcon.Moon,
-                Kind = RhButtonKind.Chip,
-                Size = new Size(32, 30)
+                Kind = RhButtonKind.Icon,
+                Size = new Size(30, 30)
             };
             _btnTheme.Click += delegate { ToggleTheme(); };
-            _btnHelp = new RhButton { Text = "", Icon = UiIcon.Help, Kind = RhButtonKind.Chip, Size = new Size(32, 30) };
-            _btnHelp.Click += delegate { ShowShortcuts(); };
 
             _btnMin = new CapButton(CapGlyph.Minimize);
             _btnMax = new CapButton(CapGlyph.Maximize);
@@ -249,66 +296,49 @@ namespace RemoteHub
             _btnMin.Click += delegate { this.WindowState = FormWindowState.Minimized; };
             _btnMax.Click += delegate { ToggleMaximize(); };
             _btnClose.Click += delegate { this.Close(); };
-
-            _header.Controls.AddRange(new Control[] { _btnTheme, _btnHelp, _btnMin, _btnMax, _btnClose });
-
-            // The caption buttons are placed by hand, so the header has to re-lay them
-            // out every time the window width changes. Without this the buttons stay
-            // where they were when the window first opened: they drift away from the
-            // right edge as the window grows and get clipped once it shrinks.
+            _header.Controls.AddRange(new Control[] { _btnTheme, _btnMin, _btnMax, _btnClose });
             _header.Resize += delegate { LayoutHeader(); };
 
-            // The four-level top area (brand strip + menu bar + toolbar) is folded into a
-            // painted title bar plus one command bar; every menu command lives in _moreMenu.
-
-            _toolBar = new Panel { Dock = DockStyle.Top, Height = 44, BackColor = Ui.Card, Tag = "card" };
-            _toolBar.Paint += CommandBar_Paint;
-
-            // Classic icon toolbar: no captions under the icons, the command name
-            // shows in the tooltip. Every command is also reachable from the menu bar.
-            _tip = new ToolTip { InitialDelay = 450, ReshowDelay = 120, AutoPopDelay = 6000 };
-            AddTool("新建连接", UiIcon.Plus, RhButtonKind.Chip, 30, delegate { NewConnection(); }, false);
-            AddTool("编辑连接", UiIcon.Edit, RhButtonKind.Chip, 30, delegate { EditSelected(); }, false);
-            AddTool("删除连接", UiIcon.Trash, RhButtonKind.Chip, 30, delegate { DeleteSelected(); }, true);
-            AddTool("连接", UiIcon.Play, RhButtonKind.Chip, 30, delegate { ConnectSelected(); }, false);
-            AddTool("断开", UiIcon.Power, RhButtonKind.Chip, 30, delegate { DisconnectCurrent(); }, false);
-            AddTool("重连", UiIcon.Refresh, RhButtonKind.Chip, 30, delegate { ReconnectCurrent(); }, true);
-            AddTool("全屏 (F11)", UiIcon.Expand, RhButtonKind.Chip, 30, delegate { ToggleFullScreen(); }, false);
-            AddTool("文件共享", UiIcon.Folder, RhButtonKind.Chip, 30, delegate { ShowFileTransfer(); }, false);
-            AddTool("会话截图", UiIcon.Monitor, RhButtonKind.Chip, 30, delegate { CaptureSession(); }, false);
-            AddTool("多画面宫格", UiIcon.Grid, RhButtonKind.Chip, 30, delegate { ToggleGrid(); }, false);
-
-            _badge = new Panel { Size = new Size(74, 26), BackColor = Color.Transparent };
-            _badge.Paint += Badge_Paint;
-            _badge.Visible = false;          // live counters live in the status bar
-            _toolBar.Controls.Add(_badge);
-
-            _btnMore = new RhButton { Text = "", Icon = UiIcon.More, Kind = RhButtonKind.Chip, Size = new Size(30, 30) };
-            _btnMore.Click += delegate { ShowRecentMenuNow(); };
-            // Hover opens after a short dwell so a mouse merely crossing the toolbar
-            // doesn't pop the recent list; leaving cancels the pending open.
-            _moreHoverTimer = new Timer { Interval = 220 };
-            _moreHoverTimer.Tick += delegate
+            // 第二行：工具条。设计稿把「新建连接」放在最左并实心填充，其余是带文字的
+            // 次要命令，右侧是快速连接与溢出菜单。只放图标的那一版认不出命令，已废弃。
+            _toolBar = new Panel
             {
-                _moreHoverTimer.Stop();
-                if (_btnMore.Visible) ShowRecentMenuNow();
+                Dock = DockStyle.Top,
+                Height = ToolStripHeight,
+                BackColor = Ui.Panel,
+                Tag = "panel"
             };
-            _btnMore.MouseEnter += delegate { if (_moreMenu == null || !_moreMenu.Visible) _moreHoverTimer.Start(); };
-            _btnMore.MouseLeave += delegate { _moreHoverTimer.Stop(); };
-            _toolBar.Controls.Add(_btnMore);
+            _toolBar.Paint += ToolBar_Paint;
+            BuildToolBar();
+            _toolBar.Resize += delegate { LayoutToolbar(); };
 
-            // Quick connect: type an IP / host name and press Enter, no address book
-            // entry required. Sits at the right end of the command bar.
-            _quickWrap = new Panel { Size = new Size(190, 28), Tag = "fieldwrap", BackColor = Ui.Field };
+            BuildMenuBar();
+            _menuBar.Visible = false;
+            _menuBar.Height = 0;
+        }
+
+        private void BuildToolBar()
+        {
+            _tip = new ToolTip { InitialDelay = 400, ReshowDelay = 100, AutoPopDelay = 6000 };
+
+            AddToolButton("新建连接", UiIcon.Plus, RhButtonKind.ToolPrimary, delegate { NewConnection(); }, false);
+            AddToolButton("编辑", UiIcon.Edit, RhButtonKind.Tool, delegate { EditSelected(); }, true);
+            AddToolButton("探测", UiIcon.Refresh, RhButtonKind.Tool, delegate { StartProbe(true); }, false);
+            AddToolButton("扫描网段", UiIcon.Wifi, RhButtonKind.Tool, delegate { ShowLanScan(); }, false);
+            AddToolButton("保险库", UiIcon.Shield, RhButtonKind.Tool, delegate { ShowVaultSettings(); }, true);
+            AddToolButton("历史", UiIcon.History, RhButtonKind.Tool, delegate { ShowHistory(); }, false);
+
+            // ---- 右侧：快速连接 ----
+            _quickWrap = new Panel { Size = new Size(212, 30), Tag = "fieldwrap", BackColor = Ui.Panel2 };
             _quickWrap.Paint += QuickWrap_Paint;
             _quick = new TextBox
             {
                 BorderStyle = BorderStyle.None,
-                BackColor = Ui.Field,
+                BackColor = Ui.Panel2,
                 ForeColor = Ui.Text,
-                Font = Ui.NewF(9F),
-                Location = new Point(7, 5),
-                Size = new Size(136, 18),
+                Font = Ui.NewF(8.25F),
+                Location = new Point(28, 7),
+                Size = new Size(170, 17),
                 Tag = "field"
             };
             _quick.HandleCreated += delegate
@@ -325,30 +355,78 @@ namespace RemoteHub
                     QuickConnect();
                 }
             };
-            _btnQuick = new RhButton
-            {
-                Text = "连接",
-                Icon = UiIcon.Play,
-                Kind = RhButtonKind.Primary,
-                Size = new Size(68, 28),
-                Location = new Point(0, 8)
-            };
-            _btnQuick.Click += delegate { QuickConnect(); };
             _quickWrap.Controls.Add(_quick);
             _quickWrap.Resize += delegate
             {
-                _quick.Width = Math.Max(40, _quickWrap.Width - 16);
-                Ui.RoundRegion(_quickWrap, Ui.Radius);
+                _quick.SetBounds(28, 7, Math.Max(40, _quickWrap.Width - 34), 17);
+                Ui.RoundRegion(_quickWrap, 7);
             };
-            _toolBar.Controls.Add(_quickWrap);
-            // The connect action is a separate primary button, not a segment of the
-            // input field - see the design spec. Keeping it inside the rounded field
-            // makes the text box and button read as one cramped control.
-            _toolBar.Controls.Add(_btnQuick);
-            Ui.RoundRegion(_quickWrap, Ui.Radius);
 
-            BuildMenuBar();
-            _toolBar.Resize += delegate { LayoutToolbar(); };
+            _btnQuick = new RhButton
+            {
+                Text = "连接",
+                Icon = UiIcon.None,
+                Kind = RhButtonKind.ToolPrimary,
+                Size = new Size(58, 30),
+                TabStop = false
+            };
+            _btnQuick.Click += delegate { QuickConnect(); };
+
+            _btnMore = new RhButton
+            {
+                Text = "",
+                Icon = UiIcon.More,
+                Kind = RhButtonKind.Icon,
+                Size = new Size(30, 30),
+                TabStop = false
+            };
+            _btnMore.Click += delegate { ShowOverflowMenu(); };
+
+            _toolBar.Controls.Add(_quickWrap);
+            _toolBar.Controls.Add(_btnQuick);
+            _toolBar.Controls.Add(_btnMore);
+            Ui.RoundRegion(_quickWrap, 7);
+        }
+
+        /// <summary>工具条上的带文字命令。宽度按「图标 + 6 + 文字 + 20 内边距」算。</summary>
+        private void AddToolButton(string text, UiIcon icon, RhButtonKind kind, EventHandler handler, bool separatorBefore)
+        {
+            int tw = Ui.TextW(text, Ui.Px(11.5F));
+            RhButton b = new RhButton
+            {
+                Text = text,
+                Icon = icon,
+                Kind = kind,
+                Size = new Size(tw + 40, 30),
+                TabStop = false
+            };
+            b.Click += handler;
+            if (_tip != null) _tip.SetToolTip(b, text);
+            _toolButtons.Add(b);
+            _sepFlags.Add(separatorBefore);
+            _toolBar.Controls.Add(b);
+        }
+
+        /// <summary>「更多命令」：设计稿里没有第三行，次要命令全部收在这里。</summary>
+        private void ShowOverflowMenu()
+        {
+            ContextMenuStrip m = new ContextMenuStrip { Renderer = new UiToolStripRenderer(), Font = Ui.NewF(9F) };
+            AddItem(m, "连接", delegate { ConnectSelected(); });
+            AddItem(m, "断开", delegate { DisconnectCurrent(); });
+            AddItem(m, "重连", delegate { ReconnectCurrent(); });
+            AddItem(m, "删除连接", delegate { DeleteSelected(); });
+            AddSep(m);
+            AddItem(m, "全屏 (F11)", delegate { ToggleFullScreen(); });
+            AddItem(m, "文件共享", delegate { ShowFileTransfer(); });
+            AddItem(m, "会话截图", delegate { CaptureSession(); });
+            AddItem(m, "多画面宫格", delegate { ToggleGrid(); });
+            AddSep(m);
+            AddItem(m, "批量导入主机...", delegate { ImportHosts(); });
+            AddItem(m, "导出台账 CSV...", delegate { ExportCsv(); });
+            AddSep(m);
+            AddItem(m, "快捷键说明", delegate { ShowShortcuts(); });
+            AddItem(m, "关于 RemoteHub", delegate { ShowAbout(); });
+            m.Show(_btnMore, new Point(0, _btnMore.Height + 4));
         }
 
         // ==================== menu bar ====================
@@ -581,7 +659,12 @@ namespace RemoteHub
             _moreMenu = NewMenu();
             _moreMenu.Closed += delegate
             {
-                _moreHoverTimer.Stop();
+                // 悬停定时器按需创建，可能尚未存在：这里必须判空，否则菜单关闭即空引用。
+                if (_moreHoverTimer != null)
+                {
+                    try { _moreHoverTimer.Stop(); _moreHoverTimer.Dispose(); } catch { }
+                    _moreHoverTimer = null;
+                }
                 if (_moreMenu != null) { try { _moreMenu.Dispose(); } catch { } }
                 _moreMenu = null;
             };
@@ -684,7 +767,8 @@ namespace RemoteHub
             get
             {
                 CreateParams cp = base.CreateParams;
-                cp.ClassStyle |= 0x20000;   // CS_DROPSHADOW: keep the edge readable without a frame
+                // No CS_DROPSHADOW: Windows draws that shadow around the window *rectangle*,
+                // so a rounded (Region-clipped) frame would still cast four square corners.
                 return cp;
             }
         }
@@ -695,11 +779,11 @@ namespace RemoteHub
             if (WindowState == FormWindowState.Maximized)
             {
                 this.Padding = new Padding(0);
-                Ui.RoundRegion(this, 0);
+                Ui.RoundWindow(this, 0);
                 return;
             }
-            this.Padding = new Padding(1);
-            Ui.RoundRegion(this, 0);
+            this.Padding = new Padding(0);
+            Ui.RoundWindow(this, Ui.WindowRadius);
             _btnMax.Glyph = CapGlyph.Maximize;
             _btnMax.Invalidate();
         }
@@ -726,8 +810,8 @@ namespace RemoteHub
             base.OnResize(e);
             if (_header == null) return;
             bool max = WindowState == FormWindowState.Maximized;
-            Ui.RoundRegion(this, 0);
-            int want = max ? 0 : 1;
+            Ui.RoundWindow(this, max ? 0 : Ui.WindowRadius);
+            int want = 0;
             if (Padding.Left != want) Padding = new Padding(want);
             if (_lock != null) _lock.SetBounds(0, 0, ClientSize.Width, ClientSize.Height);
         }
@@ -791,7 +875,7 @@ namespace RemoteHub
             {
                 Graphics g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.Clear(Ui.TopBar);
+                g.Clear(Ui.Header);
 
                 bool close = _glyph == CapGlyph.Close;
                 if (_hover)
@@ -826,76 +910,94 @@ namespace RemoteHub
 
         private void BuildSidebar()
         {
-            // Header is dropped: search sits flush at the top and the primary "new host"
-            // action moves to the bottom of the navigation column.
-            _sideHead = new Panel { Dock = DockStyle.Top, Height = 0, Visible = false, Tag = "sidehead", BackColor = Ui.Sidebar };
+            // 台账头：标题 + 主机计数 + 新建（设计稿 .side-h 42px）。
+            _sideHead = new Panel { Dock = DockStyle.Top, Height = 42, Tag = "sidepanel", BackColor = Ui.Sidebar };
+            _sideHead.Paint += SideHead_Paint;
+            _btnSideNew = new RhButton
+            {
+                Text = "", Icon = UiIcon.Plus, Kind = RhButtonKind.Icon,
+                Size = new Size(24, 24), TabStop = false
+            };
+            _btnSideNew.Click += delegate { NewConnection(); };
+            _sideHead.Controls.Add(_btnSideNew);
+            _sideHead.Resize += delegate { _btnSideNew.Location = new Point(_sideHead.Width - 34, 9); };
 
-            _searchWrap = new Panel { Dock = DockStyle.Top, Height = 48, Tag = "sidepanel", BackColor = Ui.Sidebar };
+            // 分段筛选：全部 / 在线 / SSH（设计稿 .seg）。计数直接画在标签后面。
+            _segBar = new Panel { Dock = DockStyle.Top, Height = 32, Tag = "sidepanel", BackColor = Ui.Sidebar };
+            _segBar.Paint += SegBar_Paint;
+            _segBar.MouseMove += SegBar_MouseMove;
+            _segBar.MouseLeave += delegate { _hoverSeg = -1; _segBar.Invalidate(); };
+            _segBar.MouseDown += SegBar_MouseDown;
+
+            // 搜索框 30px，右侧有一个「/」键帽提示。
+            // 40 = 30px field + the 10px gap the design leaves under it; the tree then
+            // starts at exactly 210px, as in the mock.
+            _searchWrap = new Panel { Dock = DockStyle.Top, Height = 40, Tag = "sidepanel", BackColor = Ui.Sidebar };
             _searchBox = new Panel { Tag = "plain", BackColor = Ui.Sidebar };
             _searchBox.Paint += SearchBox_Paint;
-            _searchBox.SetBounds(11, 10, 240, 28);
             _search = new TextBox
             {
                 BorderStyle = BorderStyle.None,
-                BackColor = Ui.SidebarField,
-                ForeColor = Ui.SidebarText,
-                Font = Ui.NewF(9F),
-                Location = new Point(32, 5),
-                Size = new Size(196, 18),
+                BackColor = Ui.Panel,
+                ForeColor = Ui.Text,
+                Font = Ui.NewF(8.25F),
+                Location = new Point(30, 8),
+                Size = new Size(180, 17),
                 Tag = "sidefield"
             };
             _search.TextChanged += SearchTextChanged;
             _search.HandleCreated += delegate
             {
-                try { SendMessage(_search.Handle, EM_SETCUEBANNER, (IntPtr)1, "搜索主机 / IP / 备注"); }
+                try { SendMessage(_search.Handle, EM_SETCUEBANNER, (IntPtr)1, "搜索名称 / IP / 备注"); }
                 catch { }
             };
             _searchBox.Controls.Add(_search);
             _searchWrap.Controls.Add(_searchBox);
             _searchWrap.Resize += delegate { LayoutSidebar(); };
 
+            // 台账底部：新建主机 + 「N 台 · M 分组」。
             _sideFoot = new Panel { Dock = DockStyle.Bottom, Height = 44, Tag = "sidefoot", BackColor = Ui.Sidebar };
             _sideFoot.Paint += SideFoot_Paint;
             _btnSideImport = new RhButton
             {
                 Text = "新建主机",
                 Icon = UiIcon.Plus,
-                Kind = RhButtonKind.Subtle,
-                Size = new Size(198, 30),
-                Location = new Point(11, 7)
+                Kind = RhButtonKind.Tool,
+                Size = new Size(112, 26),
+                Location = new Point(8, 9)
             };
             _btnSideImport.Click += delegate { NewConnection(); };
             _sideCount = new Label
             {
-                Text = "0 台主机",
-                Location = new Point(13, 47),
-                Size = new Size(150, 18),
-                Font = Ui.NewF(8.5F),
-                ForeColor = Ui.SidebarMuted,
+                Text = "0 台 · 0 分组",
+                Size = new Size(120, 18),
+                Font = Ui.NewF(6.9F),
+                ForeColor = Ui.Text3,
                 BackColor = Color.Transparent,
+                TextAlign = ContentAlignment.MiddleRight,
                 Tag = "sidemuted"
             };
-            // Host totals already live in the status bar; the navigation footer keeps
-            // only the single "new host" action, as in the design spec.
-            _sideCount.Visible = false;
             _sideFoot.Controls.Add(_btnSideImport);
             _sideFoot.Controls.Add(_sideCount);
-            _sideFoot.Resize += delegate { LayoutSidebar(); };
+            _sideFoot.Resize += delegate
+            {
+                _sideCount.Location = new Point(Math.Max(0, _sideFoot.Width - 128), 13);
+            };
 
             _tree = new TreeView
             {
                 Dock = DockStyle.Fill,
                 BackColor = Ui.Sidebar,
-                ForeColor = Ui.SidebarText,
+                ForeColor = Ui.Text,
                 BorderStyle = BorderStyle.None,
                 DrawMode = TreeViewDrawMode.OwnerDrawAll,
                 ShowLines = false,
                 ShowPlusMinus = false,
                 HideSelection = false,
                 FullRowSelect = true,
-                Indent = 16,
-                ItemHeight = 42,
-                Font = Ui.NewF(9F),
+                Indent = 0,
+                ItemHeight = 45,     // 设计稿主机行 45px（卡片 40 + 上下 5）
+                Font = Ui.NewF(8.25F),
                 ShowNodeToolTips = true,
                 Tag = "tree"
             };
@@ -916,11 +1018,12 @@ namespace RemoteHub
             {
                 TreeNode n = _tree.GetNodeAt(e.Location);
                 if (n == null || n.Nodes.Count == 0 || e.Button != MouseButtons.Left) return;
-                int x0 = 10 + n.Level * 18;
-                if (e.X >= x0 - 2 && e.X <= x0 + 14) { n.Toggle(); _tree.Invalidate(); }
+                // 折叠箭头画在左边 14px，点它才折叠；点行体是选中。
+                if (e.X >= 8 && e.X <= 26) { n.Toggle(); _tree.Invalidate(); }
             };
 
-            _treeMenu = new ContextMenuStrip { Renderer = new UiToolStripRenderer(), Font = Ui.NewF(9F) };            _treeMenu.Items.Add("连接", null, delegate { ConnectSelected(); });
+            _treeMenu = new ContextMenuStrip { Renderer = new UiToolStripRenderer(), Font = Ui.NewF(9F) };
+            _treeMenu.Items.Add("连接", null, delegate { ConnectSelected(); });
             _treeMenu.Items.Add("批量连接本组", null, delegate { BatchConnectGroup(); });
             _treeMenu.Items.Add(new ToolStripSeparator());
             _treeMenu.Items.Add("编辑", null, delegate { EditSelected(); });
@@ -935,11 +1038,27 @@ namespace RemoteHub
                 Dock = DockStyle.Fill,
                 Text = "没有主机\r\n\r\n点下方「新建主机」添加",
                 TextAlign = ContentAlignment.MiddleCenter,
-                ForeColor = Ui.SidebarMuted,
+                ForeColor = Ui.Text3,
                 BackColor = Ui.Sidebar,
-                Font = Ui.NewF(9F),
+                Font = Ui.NewF(8.25F),
                 Tag = "sidebar"
             };
+        }
+
+        private void LayoutSidebar()
+        {
+            if (_searchWrap != null && _searchBox != null)
+            {
+                _searchBox.SetBounds(12, 0, Math.Max(80, _searchWrap.Width - 24), 30);
+                _search.SetBounds(30, 7, Math.Max(40, _searchBox.Width - 58), 17);
+                Ui.RoundRegion(_searchBox, 7);
+            }
+            if (_sideFoot != null && _btnSideImport != null)
+                _btnSideImport.SetBounds(8, 9, 112, 26);
+            if (_sideFoot != null && _sideCount != null)
+                _sideCount.Location = new Point(Math.Max(0, _sideFoot.Width - 128), 13);
+            if (_sideHead != null && _btnSideNew != null)
+                _btnSideNew.Location = new Point(_sideHead.Width - 34, 9);
         }
 
         private void BuildWorkspace()
@@ -950,11 +1069,11 @@ namespace RemoteHub
                 Appearance = TabAppearance.Normal,
                 DrawMode = TabDrawMode.OwnerDrawFixed,
                 SizeMode = TabSizeMode.Fixed,
-                ItemSize = new Size(186, 40),
-                Padding = new Point(8, 4),
-                Font = Ui.NewF(9F),
-                BackColor = Ui.Surface,
-                Tag = "tabs"
+                ItemSize = new Size(186, 42),
+                Padding = new Point(9, 0),
+                Font = Ui.NewF(8.625F),
+                BackColor = Ui.Panel,
+                Tag = "panel"
             };
             _tabs.PaintStrip = Tabs_PaintStrip;
             _tabs.SelectedIndexChanged += delegate
@@ -969,24 +1088,18 @@ namespace RemoteHub
             };
             _tabs.Resize += delegate { ScheduleFit(); InvalidateStrip(); };
             _tabs.MouseDown += Tabs_MouseDown;
-            _tabs.MouseMove += delegate(object s, MouseEventArgs e)
-            {
-                int h = TabCloseHit(e.Location);
-                int b = TabAt(e.Location);
-                bool add = TabAddRect().Contains(e.Location);
-                if (h != _hoverTab || b != _hoverBody || add != _hoverAdd)
-                {
-                    _hoverTab = h;
-                    _hoverBody = b;
-                    _hoverAdd = add;
-                    InvalidateStrip();
-                }
-            };
-            _tabs.MouseLeave += delegate
-            {
-                _hoverTab = -1; _hoverBody = -1; _hoverAdd = false;
-                InvalidateStrip();
-            };
+            _tabs.MouseMove += Tabs_MouseMove;
+            _tabs.MouseLeave += Tabs_MouseLeave;
+
+            // 一个 TabPage 都没有时，原生 TabControl 的标签带高度塌成 0，
+            // 于是空态窗口顶部就少了一条 42px 的标签带（设计稿里它一直都在）。
+            // 这里用一条同高的小面板顶上，几何、配色、鼠标行为与有会话时完全一致。
+            _strip = new Panel { Dock = DockStyle.Top, Height = TabStripHeight, BackColor = Ui.Panel, Tag = "panel" };
+            _strip.Paint += Strip_Paint;
+            _strip.MouseDown += Tabs_MouseDown;
+            _strip.MouseMove += Tabs_MouseMove;
+            _strip.MouseLeave += Tabs_MouseLeave;
+            _strip.Resize += delegate { InvalidateStrip(); };
 
             _tabMenu = new ContextMenuStrip { Renderer = new UiToolStripRenderer(), Font = Ui.NewF(9F) };
             _tabMenu.Items.Add("重连", null, delegate { ReconnectCurrent(); });
@@ -1004,7 +1117,9 @@ namespace RemoteHub
             _grid = new SessionGrid { Dock = DockStyle.Fill, Visible = false };
             _grid.Activate += Grid_Activate;
 
-            _welcome = new Panel { Dock = DockStyle.Fill, Tag = "welcome", BackColor = Ui.Surface };
+            // 空态页自己算边界（不参与 Dock）：它必须落在标签带下面，
+            // 而标签带在空态时是 _strip、有会话时是 TabControl 自带的条，两者高度都是 42。
+            _welcome = new Panel { Tag = "welcome", BackColor = Ui.Surface };
             _welcome.Paint += Welcome_Paint;
             _welcome.Resize += delegate { LayoutWelcome(); };
         }
@@ -1015,36 +1130,75 @@ namespace RemoteHub
             _statusBar.Paint += StatusBar_Paint;
             _lblMsg = new Label
             {
-                Text = "就绪",
-                Location = new Point(28, 3),
-                Size = new Size(600, 22),
-                Font = Ui.NewF(8.5F),
-                ForeColor = Ui.Text,
+                Text = "就绪 · 台账已加载",
+                Location = new Point(24, 2),
+                Size = new Size(600, 24),
+                Font = Ui.NewF(7.9F),
+                ForeColor = Ui.Text2,
                 BackColor = Color.Transparent,
                 TextAlign = ContentAlignment.MiddleLeft,
-                Tag = "title"
+                Tag = "sub"
             };
             _statusBar.Controls.Add(_lblMsg);
+            // 初始就必须有内容：状态栏右侧的四格是常驻读数，不是「有会话才出现」。
+            _statusPanes[0] = "在线 0";
+            _statusPanes[1] = "标签 0";
+            _statusPanes[2] = "主机 0";
+            _statusPanes[3] = "可达 0/0";
             _statusBar.Resize += delegate
             {
-                _lblMsg.Width = Math.Max(150, _statusBar.Width - 590);
+                _lblMsg.Width = Math.Max(150, _statusBar.Width - 240);
             };
-            _statusDot = Ui.TextMuted;
+            _statusDot = Ui.Ok;
         }
 
         // ==================== layout ====================
+
+        /// <summary>顶栏高度与品牌块宽度，布局与绘制共用同一组常量。</summary>
+        // 设计稿尺寸（1120×648 画布 1:1）：顶栏 50 · 工具条 46 · 台账 250 · 标签条 42。
+        private const int ChromeHeight = 50;
+        private const int ToolStripHeight = 46;
+        private const int SideWidth = 250;
+        private const int BrandWidth = 152;
 
         private void LayoutHeader()
         {
             if (_header == null) return;
             int w = _header.Width;
-            _btnClose.Location = new Point(w - _btnClose.Width, 0);
-            _btnMax.Location = new Point(_btnClose.Left - _btnMax.Width, 0);
-            _btnMin.Location = new Point(_btnMax.Left - _btnMin.Width, 0);
-            // The theme and help buttons sit directly next to the window buttons with
-            // a single separator between the two groups.
-            _btnHelp.Location = new Point(_btnMin.Left - _btnHelp.Width - 8, 3);
-            _btnTheme.Location = new Point(_btnHelp.Left - _btnTheme.Width, 3);
+            int h = _header.Height;
+            if (h <= 0) h = ChromeHeight;
+
+            // 窗口按钮占满顶栏高度（设计稿 .win button 40x50），依次贴右缘。
+            _btnClose.Size = new Size(40, h);
+            _btnMax.Size = new Size(40, h);
+            _btnMin.Size = new Size(40, h);
+            _btnClose.Location = new Point(w - 40, 0);
+            _btnMax.Location = new Point(w - 80, 0);
+            _btnMin.Location = new Point(w - 120, 0);
+
+            _btnTheme.Location = new Point(_btnMin.Left - 34, (h - 30) / 2);
+
+            if (_livePill != null)
+            {
+                int pw = LivePillWidth();
+                _livePill.Size = new Size(pw, 24);
+                _livePill.Location = new Point(_btnTheme.Left - pw - 6, (h - 24) / 2);
+                // Pill, not a rectangle: without the region the panel's square BackColor
+                // peeks out behind the painted capsule.
+                Ui.RoundRegion(_livePill, 12);
+            }
+
+            // 命令条居中；两端都要让位，别的控件压上来就是错的。
+            if (_cmdWrap != null)
+            {
+                int left = BrandWidth + 14;
+                int right = (_livePill != null && _livePill.Visible ? _livePill.Left : _btnTheme.Left) - 14;
+                int avail = Math.Max(160, right - left);
+                int cw = Math.Min(400, avail);
+                _cmdWrap.Size = new Size(cw, 31);
+                _cmdWrap.Location = new Point(left + (avail - cw) / 2, (h - 31) / 2);
+                Ui.RoundRegion(_cmdWrap, 8);
+            }
             _header.Invalidate();
             LayoutToolbar();
         }
@@ -1052,47 +1206,62 @@ namespace RemoteHub
         private void LayoutToolbar()
         {
             if (_toolBar == null) return;
-            int x = 6;
-            _seps.Clear();
-            for (int i = 0; i < _toolButtons.Count; i++)
+            int h = _toolBar.Height > 0 ? _toolBar.Height : ToolStripHeight;
+            int y = (h - 30) / 2;
+
+            // 右侧先定位：快速连接 212 + 连接 58 + 更多 30，间隔 6/4。
+            int right = _toolBar.Width - 10;
+            if (_btnMore != null) { _btnMore.Location = new Point(right - 30, y); right -= 34; }
+            if (_btnQuick != null) { _btnQuick.Location = new Point(right - 58, y); right -= 64; }
+            if (_quickWrap != null)
             {
-                RhButton b = _toolButtons[i];
-                b.Location = new Point(x, 7);
-                x += b.Width;
-                if (_sepFlags[i]) { _seps.Add(x + 6); x += 16; }
+                _quickWrap.SetBounds(right - 212, y, Math.Max(120, 212), 30);
+                _quickWrap.Visible = right - 212 > 240;
             }
-            // Right cluster: overflow menu, primary connect button, then the input
-            // field. Each is a separate control with an 8px gap, per the design spec.
-            int right = _toolBar.Width - 6;
-            _btnMore.Location = new Point(right - _btnMore.Width, 7);
-            _btnMore.Visible = _btnMore.Left > x + 4;
-            if (_quickWrap != null && _btnQuick != null)
+            if (_btnQuick != null) _btnQuick.Visible = _quickWrap == null || _quickWrap.Visible;
+            if (_btnMore != null) _btnMore.Visible = true;
+
+            int limit = right - 12;
+            int x = 10;
+            _seps.Clear();
+            // Re-measure the labels on the toolbar's own DC: a desktop DC answers in 96 DPI
+            // while the window paints at the display DPI, so measuring once in BuildHeader
+            // made the buttons narrower than the text they have to hold.
+            Graphics tg = _toolBar.IsHandleCreated ? _toolBar.CreateGraphics() : null;
+            try
             {
-                int room = _btnMore.Left - x - 92;
-                int qw = Math.Max(140, Math.Min(190, room));
-                _btnQuick.Location = new Point(_btnMore.Left - _btnQuick.Width - 8, 8);
-                _quickWrap.SetBounds(_btnQuick.Left - qw - 8, 8, qw, 28);
-                _btnQuick.Visible = _btnMore.Visible && _btnQuick.Left > x + 6;
-                _quickWrap.Visible = _btnQuick.Visible && _quickWrap.Left > x + 6;
+                for (int i = 0; i < _toolButtons.Count; i++)
+                {
+                    RhButton b = _toolButtons[i];
+                    int tw = Ui.MeasureGdi(b.Text, Ui.Px(11.5F));
+                    if (tw > 0 && b.Width != tw + 40) b.Width = tw + 40;
+                    if (_sepFlags[i]) { _seps.Add(x + 3); x += 13; }
+                    bool fit = x + b.Width <= limit;
+                    b.Visible = fit;
+                    if (!fit) continue;
+                    b.Location = new Point(x, y);
+                    x += b.Width + 3;
+                }
+            }
+            finally
+            {
+                if (tg != null) tg.Dispose();
             }
             _toolBar.Invalidate();
         }
-
-        private void LayoutSidebar()
-        {
-            if (_searchWrap != null && _searchBox != null)
-            {
-                _searchBox.SetBounds(11, 10, Math.Max(80, _searchWrap.Width - 22), 28);
-                _search.SetBounds(32, 5, Math.Max(40, _searchBox.Width - 43), 18);
-                Ui.RoundRegion(_searchBox, Ui.Radius);
-            }
-            if (_sideFoot != null && _btnSideImport != null)
-                _btnSideImport.SetBounds(11, 7, Math.Max(60, _sideFoot.Width - 22), 30);
-        }
-
         private void LayoutWelcome()
         {
-            if (_welcome != null) _welcome.Invalidate();
+            if (_welcome == null) return;
+            Control host = _welcome.Parent;
+            if (host != null)
+            {
+                int top = (_strip != null && _strip.Visible) ? _strip.Height : TabStripHeight;
+                int bottom = _statusBar != null ? _statusBar.Height : 0;
+                Rectangle r = new Rectangle(0, top, host.ClientSize.Width,
+                    Math.Max(0, host.ClientSize.Height - top - bottom));
+                if (_welcome.Bounds != r) _welcome.Bounds = r;
+            }
+            _welcome.Invalidate();
         }
 
         // ==================== painting ====================
@@ -1102,60 +1271,283 @@ namespace RemoteHub
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-            using (SolidBrush bg = new SolidBrush(Ui.TopBar)) g.FillRectangle(bg, _header.ClientRectangle);
+            using (SolidBrush bg = new SolidBrush(Ui.Panel)) g.FillRectangle(bg, _header.ClientRectangle);
 
-            // One tile only. The glyph is drawn separately so the mark does not end up
-            // as a coloured square inside a coloured square.
-            Rectangle mark = new Rectangle(14, 8, 20, 20);
-            using (SolidBrush b = new SolidBrush(Ui.Accent)) Ui.FillRound(g, b, mark, Ui.Radius);
-            Ui.DrawLogoMark(g, new Rectangle(mark.X + 2, mark.Y + 2, 16, 16), Color.White);
+            // 品牌：25px 渐变方块 + 名称 + 版本胶囊（设计稿 .brand / .mark / .ver）。
+            Rectangle mark = new Rectangle(13, (_header.Height - 25) / 2, 25, 25);
+            using (LinearGradientBrush lg = new LinearGradientBrush(
+                new Rectangle(mark.X, mark.Y, mark.Width, mark.Height),
+                Ui.Accent, Ui.AccentHover, 145f))
+                Ui.FillRound(g, lg, mark, 7);
+            Ui.DrawLogoMark(g, new Rectangle(mark.X + 5, mark.Y + 5, 15, 15), Color.White);
 
-            Rectangle textArea = new Rectangle(mark.Right + 10, 0, 200, _header.Height);
-            TextRenderer.DrawText(g, "RemoteHub", Ui.F(9.5F, FontStyle.Bold), textArea,
+            Font brandFont = Ui.PxBold(12.5F);
+            Size brandSize = TextRenderer.MeasureText("RemoteHub", brandFont);
+            Rectangle textArea = new Rectangle(mark.Right + 8, 0, brandSize.Width + 4, _header.Height);
+            TextRenderer.DrawText(g, "RemoteHub", brandFont, textArea,
                 Ui.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
 
-            // Hairline separating the app commands from the window controls.
-            if (_btnMin != null)
-            {
-                int sepX = _btnTheme.Left - 12;
-                using (Pen sep = new Pen(Ui.BorderSoft))
-                    g.DrawLine(sep, sepX, 9, sepX, _header.Height - 9);
-            }
+            string ver = ShortVersion();
+            Rectangle verRect = new Rectangle(textArea.Right + 3, (_header.Height - 15) / 2,
+                TextRenderer.MeasureText(ver, Ui.Px(9.5F)).Width + 10, 15);
+            using (Pen vp = new Pen(Ui.Line)) Ui.DrawRound(g, vp, verRect, 4);
+            TextRenderer.DrawText(g, ver, Ui.Px(9.5F), verRect, Ui.Text3,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
 
-            using (Pen p = new Pen(Ui.Border)) g.DrawLine(p, 0, _header.Height - 1, _header.Width, _header.Height - 1);
+            using (Pen p = new Pen(Ui.Line))
+                g.DrawLine(p, 0, _header.Height - 1, _header.Width, _header.Height - 1);
         }
 
-        private void CommandBar_Paint(object sender, PaintEventArgs e)
+        private static string ShortVersion()
         {
-            Graphics g = e.Graphics;
-            using (SolidBrush bg = new SolidBrush(Ui.CardAlt)) g.FillRectangle(bg, _toolBar.ClientRectangle);
-            using (Pen p = new Pen(Ui.Border))
+            try
             {
-                foreach (int sx in _seps) g.DrawLine(p, sx, 8, sx, _toolBar.Height - 9);
-                g.DrawLine(p, 0, _toolBar.Height - 1, _toolBar.Width, _toolBar.Height - 1);
+                Version v = new Version(Application.ProductVersion);
+                return v.Major + "." + v.Minor;
             }
+            catch { return "1.11"; }
         }
 
-        private void Badge_Paint(object sender, PaintEventArgs e)
+        /// <summary>顶栏命令条：搜索图标 + 提示语 + Ctrl K 键帽。整块点开命令面板。</summary>
+        private void CmdWrap_Paint(object sender, PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle r = new Rectangle(0, 0, _badge.Width - 1, _badge.Height - 1);
-            using (SolidBrush b = new SolidBrush(Ui.AccentSoft)) Ui.FillRound(g, b, r, 3);
-            using (SolidBrush d = new SolidBrush(_onlineCount > 0 ? Ui.Success : Ui.TextMuted))
-                g.FillEllipse(d, 11, r.Height / 2 - 2.5f, 5, 5);
-            using (SolidBrush tb = new SolidBrush(_onlineCount > 0 ? Ui.Accent : Ui.TextMuted))
-                g.DrawString("在线 " + _onlineCount, Ui.F(8.5F, FontStyle.Bold), tb, new PointF(21, 6));
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            Rectangle r = new Rectangle(0, 0, _cmdWrap.Width - 1, _cmdWrap.Height - 1);
+            using (SolidBrush b = new SolidBrush(Ui.Panel2)) Ui.FillRound(g, b, r, 8);
+            using (Pen p = new Pen(Ui.Line)) Ui.DrawRound(g, p, r, 8);
+
+            Ui.DrawIcon(g, UiIcon.Search, new Rectangle(10, (r.Height - 13) / 2, 13, 13), Ui.Text3, 1.7f);
+
+            // 键帽先量，文字区域在它左边截断，避免长提示语压到键帽上。
+            string kbd = "Ctrl K";
+            int kw = TextRenderer.MeasureText(kbd, Ui.Px(9.5F)).Width + 10;
+            Rectangle kb = new Rectangle(r.Right - kw - 8, (r.Height - 16) / 2, kw, 16);
+            TextRenderer.DrawText(g, "搜索主机，或输入 IP 直接连接…", Ui.Px(11.5F),
+                new Rectangle(31, 0, Math.Max(40, kb.Left - 38), r.Height), Ui.Text3,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
+                TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+
+            using (SolidBrush b = new SolidBrush(Ui.Panel)) Ui.FillRound(g, b, kb, 4);
+            using (Pen p = new Pen(Ui.Line)) Ui.DrawRound(g, p, kb, 4);
+            TextRenderer.DrawText(g, kbd, Ui.Px(9.5F), kb, Ui.Text3,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        }
+
+        private string LivePillText(out Color dot)
+        {
+            Session cur = CurrentSession();
+            dot = Ui.Text3;
+            if (cur == null) return "未连接";
+            if (cur.Ssh != null)
+            {
+                dot = cur.Ssh.IsAlive ? Ui.Ssh : Color.FromArgb(90, Ui.Ssh);
+                return cur.Ssh.IsAlive ? "SSH 已连接" : "SSH 断开";
+            }
+            bool on = cur.Host != null && !cur.Host.IsDisposed && cur.Host.IsOnline;
+            dot = on ? Ui.Ok : Ui.Text3;
+            return on ? "RDP 已连接" : "RDP 未连接";
+        }
+
+        private int LivePillWidth()
+        {
+            Color dot;
+            string t = LivePillText(out dot);
+            return TextRenderer.MeasureText(t, Ui.Px(10.5F)).Width + 32;
+        }
+
+        private void LivePill_Paint(object sender, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            Color dot;
+            string text = LivePillText(out dot);
+            Rectangle r = new Rectangle(0, 0, _livePill.Width - 1, _livePill.Height - 1);
+            using (SolidBrush b = new SolidBrush(Ui.Panel2)) Ui.FillRound(g, b, r, r.Height / 2);
+            using (Pen p = new Pen(Ui.Line)) Ui.DrawRound(g, p, r, r.Height / 2);
+            using (SolidBrush db = new SolidBrush(dot)) g.FillEllipse(db, 9, r.Height / 2 - 3, 6, 6);
+            TextRenderer.DrawText(g, text, Ui.Px(10.5F),
+                new Rectangle(21, 0, r.Width - 26, r.Height), Ui.Text2,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        }
+
+        private void ToolBar_Paint(object sender, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            using (SolidBrush bg = new SolidBrush(Ui.Panel)) g.FillRectangle(bg, _toolBar.ClientRectangle);
+            using (Pen p = new Pen(Ui.Line))
+            {
+                int y = _toolBar.Height;
+                foreach (int sx in _seps) g.DrawLine(p, sx, (y - 18) / 2, sx, (y + 18) / 2);
+                g.DrawLine(p, 0, y - 1, _toolBar.Width, y - 1);
+            }
         }
 
         private void SearchBox_Paint(object sender, PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle r = new Rectangle(0, 0, _searchBox.Width - 1, _searchBox.Height - 1);
-            using (SolidBrush b = new SolidBrush(Ui.SidebarField)) Ui.FillRound(g, b, r, Ui.Radius);
-            using (Pen p = new Pen(Ui.SidebarBorder)) Ui.DrawRound(g, p, r, Ui.Radius);
-            Ui.DrawIcon(g, UiIcon.Search, new Rectangle(8, 7, 14, 14), Ui.SidebarMuted);
+            using (SolidBrush b = new SolidBrush(Ui.Panel)) Ui.FillRound(g, b, r, 7);
+            using (Pen p = new Pen(Ui.Line)) Ui.DrawRound(g, p, r, 7);
+            Ui.DrawIcon(g, UiIcon.Search, new Rectangle(9, (r.Height - 13) / 2, 13, 13), Ui.Text3, 1.7f);
+
+            // 「/」键帽：和顶栏的 Ctrl K 同一套画法，暗示这栏也能用键盘直达。
+            string kbd = "/";
+            Rectangle kb = new Rectangle(r.Right - 21, (r.Height - 16) / 2, 14, 16);
+            if (string.IsNullOrEmpty(_search.Text))
+            {
+                using (SolidBrush b = new SolidBrush(Ui.Panel2)) Ui.FillRound(g, b, kb, 4);
+                using (Pen p = new Pen(Ui.Line)) Ui.DrawRound(g, p, kb, 4);
+                TextRenderer.DrawText(g, kbd, Ui.Px(9.5F), kb, Ui.Text3,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            }
+        }
+
+        private void SideHead_Paint(object sender, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush b = new SolidBrush(Ui.Sidebar)) g.FillRectangle(b, _sideHead.ClientRectangle);
+            TextRenderer.DrawText(g, "主机台账", Ui.PxBold(11.5F),
+                new Rectangle(14, 0, 90, _sideHead.Height), Ui.Text,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            string n = _store == null ? "0" : _store.Items.Count.ToString();
+            // 用 MeasureOn 而不是 MeasureText：后者会给字符串多算 ~6px，实测把标题和
+            // 计数的间距放大到 15px，看着像两截。
+            int w = Ui.MeasureOn(g, "主机台账", Ui.PxBold(11.5F));
+            TextRenderer.DrawText(g, n, Ui.Px(10F),
+                new Rectangle(14 + w + 6, 0, 40, _sideHead.Height), Ui.Text3,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        }
+
+        /// <summary>三段筛选（全部 / 在线 / SSH）的矩形，绘制与命中测试共用。</summary>
+        private Rectangle SegRect(int i)
+        {
+            int x = 12;
+            for (int k = 0; k < i; k++) x += SegWidth(k) + SegSpaceX;
+            // 条高 32、胶囊高 23：居中在 y=4.5，写死 y=2 会让胶囊贴上沿、下沿空出一截。
+            int h = _segBar == null ? 32 : _segBar.Height;
+            int y = Math.Max(0, (h - SegHt) / 2);
+            return new Rectangle(x, y, SegWidth(i), SegHt);
+        }
+
+        // 胶囊尺寸必须按内容现算。原来宽度恒为「文字宽 + 22」、文字又从 +8 起画、
+        // 计数再从 +8+文字宽+4 起画，右侧只剩 3px —— 实测左内边距 10、右内边距 1，
+        // 计数被挤到贴边，整块看着往左歪。改成左右等距 + 收紧字间距。
+        private const int SegPadX = 9;     // 胶囊左右内边距（对称）
+        private const int SegGap = 6;      // 文字与计数的间距
+        private const int SegSpaceX = 4;   // 相邻胶囊之间的间隔
+        private const int SegHt = 23;      // 胶囊高度
+        private static readonly string[] SegLabels = { "全部", "在线", "SSH" };
+        private readonly int[] _segW = new int[3];    // 胶囊宽度（含两侧内边距）
+        private readonly int[] _segTW = new int[3];   // 标签文字宽，数字据此定位
+
+        /// <summary>量字/画字都要 NoPadding，否则 TextRenderer 自带的 ~3px 左右留白会把对称算坏。</summary>
+        private const TextFormatFlags SegFlags =
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+
+        private int SegCount(int i)
+        {
+            return i == 0 ? AllCount() : i == 1 ? OnlineCount() : SshCount();
+        }
+
+        private static int SegTextWidth(Graphics g, string text, Font f)
+        {
+            // TextRenderer.MeasureText 即使 NoPadding 也会给字符串加 ~6px，用它算内边距必然偏。
+            return Ui.MeasureOn(g, text, f);
+        }
+
+        /// <summary>按内容算三个胶囊的宽度，缓存下来供绘制与命中测试共用（两者必须完全一致）。</summary>
+        private void MeasureSegs(Graphics g)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                // 标签按粗体量：选中态是粗体，按粗体定宽，切换选中时胶囊不会忽宽忽窄。
+                _segTW[i] = SegTextWidth(g, SegLabels[i], Ui.PxBold(10.5F));
+                int nw = SegTextWidth(g, SegCount(i).ToString(), Ui.Px(9.5F));
+                _segW[i] = SegPadX + _segTW[i] + SegGap + nw + SegPadX;
+            }
+        }
+
+        private int SegWidth(int i)
+        {
+            if (_segW[0] == 0) MeasureSegs(null);   // 首次 Paint 之前点上来也能算
+            return _segW[i];
+        }
+
+        private void SegBar_Paint(object sender, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            using (SolidBrush b = new SolidBrush(Ui.Sidebar)) g.FillRectangle(b, _segBar.ClientRectangle);
+            MeasureSegs(g);
+
+            for (int i = 0; i < 3; i++)
+            {
+                Rectangle r = SegRect(i);
+                bool on = i == _segIndex;
+                if (on)
+                {
+                    using (SolidBrush b = new SolidBrush(Ui.Panel)) Ui.FillRound(g, b, r, 6);
+                    using (Pen p = new Pen(Ui.Line)) Ui.DrawRound(g, p, r, 6);
+                }
+                else if (i == _hoverSeg)
+                {
+                    using (SolidBrush b = new SolidBrush(Ui.Hover)) Ui.FillRound(g, b, r, 6);
+                }
+                Font f = on ? Ui.PxBold(10.5F) : Ui.Px(10.5F);
+                TextRenderer.DrawText(g, SegLabels[i], f,
+                    new Rectangle(r.Left + SegPadX, r.Top, r.Width, r.Height),
+                    on ? Ui.Text : Ui.Text2, SegFlags);
+                // 数字按「粗体标签宽」定位，而非当前字体宽 —— 点选切换时数字不会左右跳。
+                TextRenderer.DrawText(g, SegCount(i).ToString(), Ui.Px(9.5F),
+                    new Rectangle(r.Left + SegPadX + _segTW[i] + SegGap, r.Top, r.Width, r.Height), Ui.Text3, SegFlags);
+            }
+        }
+
+        private void SegBar_MouseMove(object sender, MouseEventArgs e)
+        {
+            int hit = -1;
+            for (int i = 0; i < 3; i++) if (SegRect(i).Contains(e.Location)) hit = i;
+            if (hit != _hoverSeg) { _hoverSeg = hit; _segBar.Invalidate(); }
+        }
+
+        private void SegBar_MouseDown(object sender, MouseEventArgs e)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                if (!SegRect(i).Contains(e.Location)) continue;
+                _segIndex = i;
+                _segBar.Invalidate();
+                BuildTree(CleanFilter());
+                return;
+            }
+        }
+
+        private int AllCount()
+        {
+            return _store == null ? 0 : _store.Items.Count;
+        }
+
+        private int OnlineCount()
+        {
+            if (_store == null) return 0;
+            int n = 0;
+            foreach (ConnectionInfo c in _store.Items)
+                if (ProbeStateOf(c) == ProbeState.Online) n++;
+            return n;
+        }
+
+        private int SshCount()
+        {
+            if (_store == null) return 0;
+            int n = 0;
+            foreach (ConnectionInfo c in _store.Items) if (c.IsSsh) n++;
+            return n;
         }
 
         private void QuickWrap_Paint(object sender, PaintEventArgs e)
@@ -1163,47 +1555,47 @@ namespace RemoteHub
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle r = new Rectangle(0, 0, _quickWrap.Width - 1, _quickWrap.Height - 1);
-            using (SolidBrush b = new SolidBrush(Ui.Field)) Ui.FillRound(g, b, r, Ui.Radius);
-            using (Pen p = new Pen(Ui.Border)) Ui.DrawRound(g, p, r, Ui.Radius);
+            using (SolidBrush b = new SolidBrush(Ui.Panel2)) Ui.FillRound(g, b, r, 7);
+            using (Pen p = new Pen(Ui.Line)) Ui.DrawRound(g, p, r, 7);
+            Ui.DrawIcon(g, UiIcon.Bolt, new Rectangle(10, (r.Height - 13) / 2, 13, 13), Ui.Text3, 1.6f);
         }
 
         private void SideFoot_Paint(object sender, PaintEventArgs e)
         {
-            using (Pen p = new Pen(Ui.SidebarHover)) e.Graphics.DrawLine(p, 0, 0, _sideFoot.Width, 0);
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (Pen p = new Pen(Ui.Line)) g.DrawLine(p, 0, 0, _sideFoot.Width, 0);
         }
 
         private void StatusBar_Paint(object sender, PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            using (Pen p = new Pen(Ui.Border)) g.DrawLine(p, 0, 0, _statusBar.Width, 0);
-            using (SolidBrush d = new SolidBrush(_statusDot)) g.FillEllipse(d, 12, 10, 7, 7);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            using (Pen p = new Pen(Ui.Line)) g.DrawLine(p, 0, 0, _statusBar.Width, 0);
+            using (SolidBrush d = new SolidBrush(_statusDot))
+                g.FillEllipse(d, 12, _statusBar.Height / 2 - 3, 6, 6);
 
-            // The four counters are drawn as separate panes at the right hand end.
-            // A single string joined by dots reads like a dashboard summary; discrete
-            // panes with hairline dividers read like a desktop tool.
-            int count = _statusPanes.Length;
-            if (count == 0) return;
+            // 右侧计数拆成带竖分隔的几个格子（设计稿 .st-r）。空格子直接跳过——
+            // 之前把空串也算进去，导致最后一项被窗口右缘切掉。
+            List<string> panes = new List<string>();
+            foreach (string t in _statusPanes) if (!string.IsNullOrEmpty(t)) panes.Add(t);
+            if (panes.Count == 0) return;
 
-            int[] widths = new int[count];
-            int total = 0;
-            for (int i = 0; i < count; i++)
+            // 从右往左排：最后一项的天花板就是窗口右缘，永远不会被裁掉。
+            Font f = Ui.Px(10F);
+            int x = _statusBar.Width - 8;
+            for (int i = panes.Count - 1; i >= 0; i--)
             {
-                widths[i] = TextRenderer.MeasureText(_statusPanes[i], Ui.F(8.5F)).Width + 24;
-                total += widths[i];
-            }
-            int x = _statusBar.Width - 12 - total;
-            if (x < 200) return;
-
-            for (int i = 0; i < count; i++)
-            {
-                if (i > 0)
-                    using (Pen sep = new Pen(Ui.Border))
-                        g.DrawLine(sep, x, 6, x, _statusBar.Height - 7);
-                Rectangle pane = new Rectangle(x, 0, widths[i], _statusBar.Height);
-                TextRenderer.DrawText(g, _statusPanes[i], Ui.F(8.5F), pane, Ui.TextMuted,
+                int w = TextRenderer.MeasureText(panes[i], f).Width + 20;
+                if (x - w < 200) break;
+                Rectangle pane = new Rectangle(x - w + 6, 0, w - 12, _statusBar.Height);
+                TextRenderer.DrawText(g, panes[i], f, pane, Ui.Text2,
                     TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-                x += widths[i];
+                x -= w;
+                if (i > 0)
+                    using (Pen sep = new Pen(Ui.Line))
+                        g.DrawLine(sep, x + 4, 6, x + 4, _statusBar.Height - 7);
             }
         }
 
@@ -1215,115 +1607,97 @@ namespace RemoteHub
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
-            int rowH = e.Bounds.Height;
-            Rectangle row = new Rectangle(0, e.Bounds.Top, _tree.ClientSize.Width, rowH);
+            int w = _tree.ClientSize.Width;
             bool selected = (e.State & TreeNodeStates.Selected) != 0;
             bool hovered = (_hoverNode == e.Node) && !selected;
             ConnectionInfo c = e.Node.Tag as ConnectionInfo;
-            bool isGroup = c == null;
 
-            if (selected || hovered)
+            // 分组行：26px 高的小标题（设计稿 .grp），整行高度是统一的 42px，
+            // 内容贴顶排，剩下的空白就是分组之间的呼吸。
+            if (c == null)
             {
-                // The design calls for a quiet full-row wash with a 3px accent bar
-                // anchored to the very left edge - not an inset pill with a marker
-                // floating somewhere inside it.
-                Rectangle wash = new Rectangle(0, row.Top + 1, row.Width, rowH - 2);
-                using (SolidBrush b = new SolidBrush(selected ? Ui.SidebarSelected : Ui.SidebarHover))
-                    Ui.FillRound(g, b, wash, Ui.Radius);
-                if (selected)
-                    using (SolidBrush a = new SolidBrush(Ui.Accent))
-                        g.FillRectangle(a, 0, row.Top + 8, 3, rowH - 16);
-            }
-
-            int indent = 13 + e.Node.Level * 16;
-            int midY = row.Top + rowH / 2;
-
-            if (isGroup)
-            {
-                bool expanded = e.Node.IsExpanded;
-                PointF[] tri = expanded
-                    ? new PointF[] { new PointF(indent, midY - 4), new PointF(indent + 8, midY - 4), new PointF(indent + 4, midY + 2) }
-                    : new PointF[] { new PointF(indent + 1, midY - 5), new PointF(indent + 1, midY + 3), new PointF(indent + 7, midY - 1) };
-                using (SolidBrush tb = new SolidBrush(Ui.SidebarMuted)) g.FillPolygon(tb, tri);
+                int top = e.Bounds.Top + (e.Bounds.Height - 26) / 2;
+                Rectangle row = new Rectangle(0, top, w, 26);
+                PointF[] tri = e.Node.IsExpanded
+                    ? new PointF[] { new PointF(14, top + 11), new PointF(23, top + 11), new PointF(18.5f, top + 16) }
+                    : new PointF[] { new PointF(15.5f, top + 9), new PointF(15.5f, top + 18), new PointF(20.5f, top + 13.5f) };
+                using (SolidBrush tb = new SolidBrush(Ui.Text3)) g.FillPolygon(tb, tri);
 
                 string name = e.Node.Text;
                 int cut = name.LastIndexOf("   (");
                 if (cut > 0) name = name.Substring(0, cut);
-
-                TextRenderer.DrawText(g, name, Ui.F(9F, FontStyle.Bold),
-                    new Rectangle(indent + 14, row.Top, 300, rowH),
-                    selected ? Ui.SidebarActiveText : Ui.SidebarText,
+                TextRenderer.DrawText(g, name, Ui.PxBold(10F),
+                    new Rectangle(29, row.Top, Math.Max(40, w - 60), row.Height), Ui.Text3,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
                     TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
-
-                // The count sits behind the group name as plain muted text. A filled
-                // chip next to the label reads as a badge from a web dashboard.
-                string cnt = e.Node.Nodes.Count.ToString();
-                int nameW = TextRenderer.MeasureText(name, Ui.F(9F, FontStyle.Bold)).Width;
-                TextRenderer.DrawText(g, cnt, Ui.F(8.5F),
-                    new Rectangle(indent + 16 + nameW, row.Top, 40, rowH),
-                    Ui.SidebarMuted,
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                TextRenderer.DrawText(g, e.Node.Nodes.Count.ToString(), Ui.Px(10F),
+                    new Rectangle(w - 40, row.Top, 26, row.Height), Ui.Text3,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                 return;
             }
 
-            // Hosts sit one level in and hang from a hairline rail that starts
-            // under the group header, so a host reads as part of that group.
-            const int RailX = 31;           // the rail the host hangs from
-            const int DotX = 39;            // the status dot
-            int textX = DotX + 12;
-
-            ProbeState live = ProbeStateOf(c);
-            Color dotColor = live == ProbeState.Online ? Ui.Success
-                : live == ProbeState.Reachable ? Ui.Warning
-                : live == ProbeState.Checking ? Ui.TextMuted
-                : Ui.SidebarOffline;
-
-            // Two text lines: name on top, address underneath.
-            int nameTop = row.Top + 6;
-            int nameH = 18;
-            int nameMid = nameTop + nameH / 2;
-
-            if (e.Node.Level > 0 && e.Node.Parent != null)
+            // 主机行：8px 外边距内是一张 40px 高的可选中卡片。
+            Rectangle card = new Rectangle(8, e.Bounds.Top + 2, Math.Max(40, w - 16), 40);
+            if (selected || hovered)
             {
-                // The rail starts at the vertical middle of the group header and runs
-                // down to the last host, so the nesting is visible instead of implied.
-                // The group row sits one row height above this one, and the label is
-                // centred in that row, so the start can be derived without asking the
-                // TreeView for the parent's rectangle.
-                int railTop = row.Top - rowH / 2;
-                int railBottom = (e.Node.Index == e.Node.Parent.Nodes.Count - 1)
-                    ? nameMid : row.Bottom;
-                using (SolidBrush rb = new SolidBrush(Ui.Border))
-                    g.FillRectangle(rb, RailX, railTop, 1, Math.Max(1, railBottom - railTop));
-                // Short stub joining the rail to the status dot.
-                using (SolidBrush rb = new SolidBrush(Ui.Border))
-                    g.FillRectangle(rb, RailX, nameMid, DotX - RailX, 1);
+                using (SolidBrush b = new SolidBrush(selected ? Ui.AccentSoft : Ui.Hover))
+                    Ui.FillRound(g, b, card, 8);
+                if (selected)
+                {
+                    // 选中标记贴在面板左缘，不是贴在卡片里（设计稿 .host.on:before：
+                    // left:-8px, top/bottom:9px, width:2.5px, 只有右侧两个角是圆的）。
+                    using (SolidBrush a = new SolidBrush(Ui.Accent))
+                        Ui.FillRoundRight(g, a, new Rectangle(0, card.Top + 9, 3, card.Height - 18), 2);
+                }
             }
 
-            using (SolidBrush db = new SolidBrush(dotColor)) g.FillEllipse(db, DotX, nameMid - 3, 6, 6);
+            ProbeState live = ProbeStateOf(c);
+            bool ssh = c.IsSsh;
 
-            int textW = Math.Max(20, row.Right - textX - 12);
-            TextRenderer.DrawText(g, c.Name, Ui.F(9F),
-                new Rectangle(textX, nameTop, textW, nameH),
-                Ui.SidebarText,
+            // 26px 协议徽标（RDP 靛蓝 / SSH 青绿），第一眼先分清桌面还是终端。
+            Rectangle badge = new Rectangle(16, card.Top + (card.Height - 26) / 2, 26, 26);
+            using (SolidBrush bb = new SolidBrush(ssh ? Ui.SshSoft : Ui.RdpSoft)) Ui.FillRound(g, bb, badge, 7);
+            TextRenderer.DrawText(g, ssh ? "SSH" : "RDP", Ui.PxBold(8.5F), badge,
+                ssh ? Ui.Ssh : Ui.AccentInk,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+
+            // 右侧状态：点 + 文字。没有 RTT 采样，就写状态，不编造毫秒数。
+            Color dot = live == ProbeState.Online ? (ssh ? Ui.Ssh : Ui.Ok)
+                : live == ProbeState.Reachable ? Ui.Warn
+                : live == ProbeState.Checking || live == ProbeState.Unknown ? Ui.Text3
+                : Ui.LineStrong;
+            string meta = live == ProbeState.Online ? "在线"
+                : live == ProbeState.Reachable ? "超时"
+                : live == ProbeState.Checking ? "检测中"
+                : live == ProbeState.Unknown ? "未探测"
+                : "离线";
+            Font metaFont = Ui.PxMono(9.5F);
+            int metaW = TextRenderer.MeasureText(meta, metaFont).Width;
+            int metaRight = card.Right - 9;
+            int dotX = metaRight - metaW - 13;          // 圆点在文字左侧，留 5px 间隙
+            TextRenderer.DrawText(g, meta, metaFont,
+                new Rectangle(metaRight - metaW - 1, card.Top, metaW + 1, card.Height), Ui.Text3,
+                TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            using (SolidBrush db = new SolidBrush(dot))
+                g.FillEllipse(db, dotX, card.Top + card.Height / 2 - 3, 6, 6);
+
+            int textX = badge.Right + 9;
+            int textW = Math.Max(20, dotX - 10 - textX);
+            // 两行文字按 6px 上下内边距平分 40px 卡片（6 + 15 + 14 + 5），
+            // 之前是 5/18/15/2，地址行整个往下坠，看起来像没居中。
+            TextRenderer.DrawText(g, c.Name, Ui.PxBold(11.5F),
+                new Rectangle(textX, card.Top + 6, textW, 15),
+                selected ? Ui.Text : Ui.Text,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
                 TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
 
-            string sub = (c.IsSsh ? "SSH · " : "") + c.Address +
-                (string.IsNullOrEmpty(c.UserName) ? "" : " · " + c.UserName);
-            TextRenderer.DrawText(g, sub, Ui.F(8.5F),
-                new Rectangle(textX, nameTop + nameH + 2, textW, 15),
-                Ui.SidebarMuted,
+            string sub = c.Address + (string.IsNullOrEmpty(c.UserName) ? "" : " · " + c.UserName);
+            TextRenderer.DrawText(g, sub, Ui.PxMono(10F),
+                new Rectangle(textX, card.Top + 20, textW, 14), Ui.Text3,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
                 TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
         }
 
-        /// <summary>
-        /// A live session always wins; otherwise use the last background probe result.
-        /// Green = RDP port open, amber = ping answers but the port does not,
-        /// grey = offline / not checked yet.
-        /// </summary>
         private ProbeState ProbeStateOf(ConnectionInfo c)
         {
             if (c == null) return ProbeState.Unknown;
@@ -1346,81 +1720,125 @@ namespace RemoteHub
         }
 
         /// <summary>All pills share one width, sized to hug the longest title.</summary>
+        /// <summary>所有标签同宽，按最长标题算，上下限 126–190。</summary>
         private void SyncTabWidth()
         {
             if (_tabs == null) return;
             int maxW = 0;
             foreach (TabPage p in _tabs.TabPages)
-                maxW = Math.Max(maxW, TextRenderer.MeasureText(p.Text, Ui.F(9F, FontStyle.Bold)).Width);
-            int w = Math.Max(126, Math.Min(236, maxW + 88));
-            if (_tabs.ItemSize.Width != w || _tabs.ItemSize.Height != 40)
+                maxW = Math.Max(maxW, TextRenderer.MeasureText(p.Text, Ui.PxBold(11.5F)).Width);
+            int w = Math.Max(126, Math.Min(190, maxW + 52));
+            if (_tabs.ItemSize.Width != w || _tabs.ItemSize.Height != TabStripHeight)
             {
-                _tabs.ItemSize = new Size(w, 40);
+                _tabs.ItemSize = new Size(w, TabStripHeight);
                 InvalidateStrip();
             }
         }
 
-        /// <summary>Pill geometry inside one fixed-size tab slot.</summary>
+        private const int TabStripHeight = 42;
+
+        /// <summary>
+        /// 标签带宽度：有会话时由 TabControl 自己画，空态时由 _strip 面板托管。
+        /// 两个控件的宽度一致，但空态下换成 _strip，所以统一从这里取。
+        /// </summary>
+        private int StripWidth()
+        {
+            if (_strip != null && _strip.Visible) return _strip.ClientSize.Width;
+            return _tabs == null ? 0 : _tabs.ClientSize.Width;
+        }
+
+        /// <summary>标签胶囊：槽位内 29px 高、居中。</summary>
         private Rectangle TabChipRect(int index)
         {
             Rectangle r = _tabs.GetTabRect(index);
-            return new Rectangle(r.Left + 3, r.Top + 5, r.Width - 6, Math.Max(18, r.Height - 11));
+            int top = (TabStripHeight - 29) / 2;
+            return new Rectangle(r.Left + 1, r.Top + top, Math.Max(60, r.Width - 3), 29);
         }
 
-        /// <summary>The "+" affordance sitting right after the last tab.</summary>
+        /// <summary>最后一个标签右侧的虚线「＋」。</summary>
         private Rectangle TabAddRect()
         {
             int n = _tabs.TabPages.Count;
-            if (n == 0) return Rectangle.Empty;
-            Rectangle last = _tabs.GetTabRect(n - 1);
-            return new Rectangle(last.Right + 4, last.Top + 6, 26, Math.Max(18, last.Height - 12));
+            if (n == 0) return new Rectangle(10, (TabStripHeight - 26) / 2, 26, 26);
+            Rectangle last = TabChipRect(n - 1);
+            Rectangle r = new Rectangle(last.Right + 3, (TabStripHeight - 26) / 2, 26, 26);
+            if (r.Right > StripWidth() - 78) return Rectangle.Empty;
+            return r;
         }
 
-        /// <summary>Bottom edge of the tab strip in client coordinates.</summary>
-        private int TabStripBottom()
+        /// <summary>标签条右端的展开 / 更多按钮。</summary>
+        /// <summary>标签条右端：左边「宫格」，右边「更多」（设计稿顺序）。</summary>
+        private Rectangle TabMoreRect()
         {
-            if (_tabs.TabPages.Count == 0) return 0;
-            Rectangle r = _tabs.GetTabRect(_tabs.TabPages.Count - 1);
-            return r.Bottom + 2;
+            return new Rectangle(StripWidth() - 8 - 30, (TabStripHeight - 30) / 2, 30, 30);
         }
+
+        private Rectangle TabExpandRect()
+        {
+            Rectangle more = TabMoreRect();
+            return new Rectangle(more.Left - 30, more.Top, 30, 30);
+        }
+
+        private int TabStripBottom() { return TabStripHeight; }
 
         private void InvalidateStrip()
         {
-            int bottom = TabStripBottom();
-            if (bottom <= 0) { _tabs.Invalidate(); return; }
-            _tabs.Invalidate(new Rectangle(0, 0, _tabs.ClientSize.Width, bottom));
+            if (_tabs != null && _tabs.IsHandleCreated)
+                _tabs.Invalidate(new Rectangle(0, 0, _tabs.ClientSize.Width, TabStripHeight));
+            if (_strip != null) _strip.Invalidate();
         }
 
-        /// <summary>Paints the whole session strip: backdrop, pills, hairline and "＋".</summary>
+        /// <summary>空态标签带：没有 TabPage 时由独立面板托管，几何与有会话时完全一致。</summary>
+        private void Strip_Paint(object sender, PaintEventArgs e)
+        {
+            DrawStrip(e.Graphics, _strip.ClientSize.Width);
+        }
+
+        /// <summary>整条标签带：底色、胶囊、虚线加号、右侧按钮、底部分隔线。</summary>
         private void Tabs_PaintStrip(Graphics g)
+        {
+            DrawStrip(g, _tabs.ClientSize.Width);
+        }
+
+        private void DrawStrip(Graphics g, int right)
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-            int right = _tabs.ClientSize.Width;
-            int bottom = TabStripBottom();
-            if (bottom <= 0) bottom = 44;
 
-            using (SolidBrush bg = new SolidBrush(Ui.Surface))
-                g.FillRectangle(bg, 0, 0, right, bottom);
+            using (SolidBrush bg = new SolidBrush(Ui.Panel)) g.FillRectangle(bg, 0, 0, right, TabStripHeight);
 
             for (int i = 0; i < _tabs.TabPages.Count; i++) DrawTabPill(g, i);
 
-            using (Pen sep = new Pen(Ui.Border))
-                g.DrawLine(sep, 0, bottom - 1, right, bottom - 1);
-
             Rectangle add = TabAddRect();
-            if (add.Width > 0 && add.Right < right - 4)
+            if (add.Width > 0)
             {
                 if (_hoverAdd)
+                    using (SolidBrush b = new SolidBrush(Ui.Hover)) Ui.FillRound(g, b, add, 6);
+                using (Pen dash = new Pen(_hoverAdd ? Ui.Accent : Ui.LineStrong, 1f))
                 {
-                    using (SolidBrush b = new SolidBrush(Ui.CardAlt)) Ui.FillRound(g, b, add, 3);
-                    using (SolidBrush ab = new SolidBrush(Color.FromArgb(45, Ui.Accent)))
-                    using (Pen p = new Pen(ab)) Ui.DrawRound(g, p, add, 3);
+                    dash.DashStyle = DashStyle.Dash;
+                    Ui.DrawRound(g, dash, new Rectangle(add.Left, add.Top, add.Width - 1, add.Height - 1), 6);
                 }
                 Ui.DrawIcon(g, UiIcon.Plus,
-                    new Rectangle(add.Left + 6, add.Top + add.Height / 2 - 7, 14, 14),
-                    _hoverAdd ? Ui.Accent : Ui.TextMuted, 1.9f);
+                    new Rectangle(add.Left + 7, add.Top + 7, 12, 12),
+                    _hoverAdd ? Ui.Accent : Ui.Text3, 1.7f);
             }
+
+            // 右侧两个图标按钮：全屏宫格与标签操作。
+            DrawStripIcon(g, TabMoreRect(), UiIcon.More, _hoverTabsBtn == 2);
+            DrawStripIcon(g, TabExpandRect(), UiIcon.Expand, _hoverTabsBtn == 1);
+
+            using (Pen sep = new Pen(Ui.Line))
+                g.DrawLine(sep, 0, TabStripHeight - 1, right, TabStripHeight - 1);
+        }
+
+        private void DrawStripIcon(Graphics g, Rectangle r, UiIcon icon, bool hot)
+        {
+            if (hot)
+                using (SolidBrush b = new SolidBrush(Ui.Hover)) Ui.FillRound(g, b, r, 7);
+            int s = 13;
+            Ui.DrawIcon(g, icon, new Rectangle(r.Left + (r.Width - s) / 2, r.Top + (r.Height - s) / 2, s, s),
+                hot ? Ui.Text2 : Ui.Text3, 1.5f);
         }
 
         private void DrawTabPill(Graphics g, int index)
@@ -1432,59 +1850,52 @@ namespace RemoteHub
             bool bodyHot = (_hoverBody == index) && !active;
             bool closeHot = (_hoverTab == index);
 
-            if (active)
-            {
-                using (SolidBrush b = new SolidBrush(Ui.AccentSoft)) Ui.FillRound(g, b, chip, 3);
-                using (SolidBrush ab = new SolidBrush(Color.FromArgb(40, Ui.Accent)))
-                using (Pen p = new Pen(ab)) Ui.DrawRound(g, p, chip, 3);
-            }
-            else if (bodyHot)
-            {
-                using (SolidBrush b = new SolidBrush(Ui.CardAlt)) Ui.FillRound(g, b, chip, 3);
-            }
-
             Session s;
             bool has = _sessions.TryGetValue(page, out s);
             bool ssh = has && s.Ssh != null;
-            // RDP: online = the ActiveX control reports a connected session.
-            // SSH:  online = the ssh.exe shell inside the tab is still running.
             bool online = has && (ssh
                 ? s.Ssh.IsAlive
                 : (s.Host != null && !s.Host.IsDisposed && s.Host.IsOnline));
-            bool showClose = active || bodyHot || closeHot;
 
-            // Dot + title form one group, centred in the pill. Short host names then look
-            // balanced instead of hugging the left edge with a hole before the "×".
+            Color proto = ssh ? Ui.Ssh : Ui.Rdp;
+            if (!has) proto = Ui.Text3;
+
+            if (active)
+            {
+                // 活动标签 = 白卡片 + 1px 边框；（设计稿 .tab.on 用 panel-2 底 + shadow）
+                using (SolidBrush b = new SolidBrush(Ui.TabActive)) Ui.FillRound(g, b, chip, 7);
+                using (Pen p = new Pen(Ui.Line)) Ui.DrawRound(g, p, chip, 7);
+            }
+            else if (bodyHot)
+            {
+                using (SolidBrush b = new SolidBrush(Ui.Hover)) Ui.FillRound(g, b, chip, 7);
+            }
+
+            // 圆点 + 标题 + 关闭，间距 7/7，整体左对齐（设计稿 .tab）。
+            int x = chip.Left + 9;
+            using (SolidBrush db = new SolidBrush(online ? proto : Color.FromArgb(120, proto)))
+                g.FillEllipse(db, x, chip.Top + chip.Height / 2 - 3, 6, 6);
+            x += 13;
+
             string title = page.Text;
-            Font titleFont = Ui.F(9F, active ? FontStyle.Bold : FontStyle.Regular);
-            int titleW = TextRenderer.MeasureText(title, titleFont).Width;
-            int groupW = titleW + 12;
-            int room = chip.Width - 12 - 24;
-            int gx = chip.Left + 12 + Math.Max(0, (room - groupW) / 2);
-
-            // Green = live desktop, accent = live Linux shell, grey = nothing open.
-            Color dotColor = online ? (ssh ? Ui.Accent : Ui.Success) : Ui.TextMuted;
-            using (SolidBrush db = new SolidBrush(dotColor))
-                g.FillEllipse(db, gx, chip.Top + chip.Height / 2 - 3, 6, 6);
-
-            int textLeft = gx + 12;
-            TextRenderer.DrawText(g, title, titleFont,
-                new Rectangle(textLeft, chip.Top, Math.Max(10, chip.Right - 24 - textLeft), chip.Height),
-                active ? Ui.Accent : (bodyHot ? Ui.Text : Ui.TextMuted),
+            int closeW = active || bodyHot || closeHot ? 18 : 4;
+            int titleW = Math.Max(10, chip.Right - x - closeW - 4);
+            TextRenderer.DrawText(g, title, active ? Ui.PxBold(11.5F) : Ui.Px(11.5F),
+                new Rectangle(x, chip.Top, titleW, chip.Height),
+                active ? Ui.Text : (bodyHot ? Ui.Text : Ui.Text2),
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
                 TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
 
-            if (showClose)
+            if (closeW > 4)
                 Ui.DrawIcon(g, UiIcon.Close,
-                    new Rectangle(chip.Right - 19, chip.Top + chip.Height / 2 - 7, 13, 13),
-                    closeHot ? Ui.Danger : Ui.TextMuted, 1.7f);
+                    new Rectangle(chip.Right - 20, chip.Top + chip.Height / 2 - 5, 11, 11),
+                    closeHot ? Ui.Danger : Ui.Text3, 1.7f);
         }
 
         private int TabCloseHit(Point p)
         {
             for (int i = 0; i < _tabs.TabPages.Count; i++)
             {
-                // Only an active or hovered pill shows its "×", so only those can be clicked.
                 if (i != _tabs.SelectedIndex && _hoverBody != i && _hoverTab != i) continue;
                 Rectangle chip = TabChipRect(i);
                 if (new Rectangle(chip.Right - 24, chip.Top, 26, chip.Height).Contains(p)) return i;
@@ -1495,14 +1906,38 @@ namespace RemoteHub
         private int TabAt(Point p)
         {
             for (int i = 0; i < _tabs.TabPages.Count; i++)
-                if (_tabs.GetTabRect(i).Contains(p)) return i;
+                if (TabChipRect(i).Contains(p)) return i;
             return -1;
+        }
+
+        private void Tabs_MouseMove(object sender, MouseEventArgs e)
+        {
+            int h = TabCloseHit(e.Location);
+            int b = TabAt(e.Location);
+            bool add = TabAddRect().Contains(e.Location);
+            int btn = TabExpandRect().Contains(e.Location) ? 1 : (TabMoreRect().Contains(e.Location) ? 2 : 0);
+            if (h != _hoverTab || b != _hoverBody || add != _hoverAdd || btn != _hoverTabsBtn)
+            {
+                _hoverTab = h;
+                _hoverBody = b;
+                _hoverAdd = add;
+                _hoverTabsBtn = btn;
+                InvalidateStrip();
+            }
+        }
+
+        private void Tabs_MouseLeave(object sender, EventArgs e)
+        {
+            _hoverTab = -1; _hoverBody = -1; _hoverAdd = false; _hoverTabsBtn = 0;
+            InvalidateStrip();
         }
 
         private void Tabs_MouseDown(object sender, MouseEventArgs e)
         {
             if (e.Button == MouseButtons.Left)
             {
+                if (TabExpandRect().Contains(e.Location)) { ToggleGrid(); return; }
+                if (TabMoreRect().Contains(e.Location)) { ShowTabStripMenu(); return; }
                 if (TabAddRect().Contains(e.Location)) { NewConnection(); return; }
                 int hit = TabCloseHit(e.Location);
                 if (hit >= 0) { CloseTab(_tabs.TabPages[hit]); return; }
@@ -1512,7 +1947,7 @@ namespace RemoteHub
             if (e.Button != MouseButtons.Right) return;
             for (int i = 0; i < _tabs.TabPages.Count; i++)
             {
-                if (_tabs.GetTabRect(i).Contains(e.Location))
+                if (TabChipRect(i).Contains(e.Location))
                 {
                     _tabs.SelectedIndex = i;
                     _tabMenu.Show(_tabs, e.Location);
@@ -1521,33 +1956,230 @@ namespace RemoteHub
             }
         }
 
+        private void ShowTabStripMenu()
+        {
+            ContextMenuStrip m = new ContextMenuStrip { Renderer = new UiToolStripRenderer(), Font = Ui.NewF(9F) };
+            AddItem(m, "多画面宫格", delegate { ToggleGrid(); });
+            AddItem(m, "关闭当前标签", delegate { CloseCurrentTab(); });
+            AddItem(m, "关闭其他标签", delegate { CloseOtherTabs(); });
+            AddItem(m, "关闭所有标签", delegate { CloseAllTabs(); });
+            m.Show(_tabs, new Point(TabMoreRect().Left, TabMoreRect().Bottom + 2));
+        }
+
         private void Welcome_Paint(object sender, PaintEventArgs e)
         {
-            // No landing page. No logo tile, no slogan, no card of "recent connections" -
-            // that combination is what makes a desktop tool look like a generated product
-            // page. An empty workspace with one line of guidance is what real software
-            // shows when there is nothing to display.
+            // 空态（设计稿 01 屏）：一个图标牌 + 一句标题 + 三枚快捷键提示 + 一张台账卡片。
+            // 不是营销落地页：没有大标语，没有渐变插画，只有「下一步该做什么」。
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
-            const int glyphSize = 46;
-            const int gap = 12;
-            const int textH = 22;
+            using (SolidBrush bg = new SolidBrush(Ui.Bg)) g.FillRectangle(bg, _welcome.ClientRectangle);
+
             int cx = _welcome.Width / 2;
-            int top = Math.Max(24, (_welcome.Height - glyphSize - gap - textH) / 2);
-            Rectangle glyph = new Rectangle(cx - glyphSize / 2, top, glyphSize, glyphSize);
+            BuildRecentRows(3);
+            int rows = _recent.Count;
+            int cardH = rows == 0 ? 0 : 33 + rows * 34 + 8;
+            int blockH = 60 + 16 + 22 + 6 + 20 + 16 + 28 + 30 + cardH;
+            // 设计稿 .empty 底部留 24px，内容整体略高于几何中心；blockH 里已含 4px 行间余量，
+            // 因此这里只再扣 20px，块顶落在 y=198，与设计稿实测的 199 一致。
+            int bottomBias = 20;
+            int top = Math.Max(28, (_welcome.Height - blockH - bottomBias) / 2);
 
-            using (Pen dash = new Pen(Ui.Border, 1f))
-            {
-                dash.DashStyle = DashStyle.Dash;
-                Ui.DrawRound(g, dash, glyph, 8);
-            }
-            Ui.DrawIcon(g, UiIcon.Monitor, new Rectangle(cx - 12, glyph.Top + 11, 24, 24), Ui.TextMuted, 1.4f);
+            Rectangle glyph = new Rectangle(cx - 30, top, 60, 60);
+            using (SolidBrush sh = new SolidBrush(Color.FromArgb(Ui.Dark ? 60 : 18, Ui.Shadow)))
+                Ui.FillRound(g, sh, new Rectangle(glyph.X, glyph.Y + 2, glyph.Width, glyph.Height), 17);
+            using (SolidBrush b = new SolidBrush(Ui.Panel)) Ui.FillRound(g, b, glyph, 17);
+            using (Pen p = new Pen(Ui.Line)) Ui.DrawRound(g, p, glyph, 17);
+            Ui.DrawIcon(g, UiIcon.Monitor, new Rectangle(glyph.X + 18, glyph.Y + 18, 24, 24), Ui.Text3, 1.5f);
 
-            TextRenderer.DrawText(g, "双击左侧主机即可连接", Ui.F(9F),
-                new Rectangle(cx - 300, glyph.Bottom + gap, 600, textH), Ui.TextMuted,
+            string head = "双击左侧主机即可连接";
+            Font hf = Ui.PxBold(14F);
+            TextRenderer.DrawText(g, head, hf,
+                new Rectangle(cx - 240, glyph.Bottom + 16, 480, 22), Ui.Text,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+
+            TextRenderer.DrawText(g, "或按 Ctrl K 输入 IP 直接发起会话", Ui.Px(11.5F),
+                new Rectangle(cx - 260, glyph.Bottom + 44, 520, 20), Ui.Text3,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+
+            // 三枚键位提示，等宽排布。
+            string[] keys = { "Ctrl K", "Ctrl N", "Ctrl F" };
+            string[] tips = { "命令面板", "新建连接", "搜索台账" };
+            Font kf = Ui.PxMono(9.5F);
+            Font tf = Ui.Px(10.5F);
+            int[] kw = new int[3];
+            int total = 0;
+            for (int i = 0; i < 3; i++)
+            {
+                kw[i] = TextRenderer.MeasureText(keys[i], kf).Width + 8;
+                total += kw[i] + 6 + TextRenderer.MeasureText(tips[i], tf).Width + 14;
+            }
+            total += 8 * 2;
+            int hx = cx - total / 2;
+            int hy = glyph.Bottom + 78;
+            for (int i = 0; i < 3; i++)
+            {
+                int tw = TextRenderer.MeasureText(tips[i], tf).Width;
+                Rectangle chip = new Rectangle(hx, hy, kw[i] + 6 + tw + 14, 24);
+                using (SolidBrush b = new SolidBrush(Ui.Panel)) Ui.FillRound(g, b, chip, 6);
+                using (Pen p = new Pen(Ui.Line)) Ui.DrawRound(g, p, chip, 6);
+                Rectangle kb = new Rectangle(chip.Left + 6, chip.Top + 4, kw[i], 16);
+                using (SolidBrush b = new SolidBrush(Ui.Panel2)) Ui.FillRound(g, b, kb, 4);
+                using (Pen p = new Pen(Ui.Line)) Ui.DrawRound(g, p, kb, 4);
+                TextRenderer.DrawText(g, keys[i], kf, kb, Ui.Text3,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                TextRenderer.DrawText(g, tips[i], tf,
+                    new Rectangle(kb.Right + 6, chip.Top, tw + 8, chip.Height), Ui.Text2,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                hx = chip.Right + 8;
+            }
+
+            if (rows == 0) return;
+
+            // 「最近会话」卡片（设计稿 .recent）：真实历史优先，没有历史就用台账前几台兜底，
+            // 保证空态永远有内容可点，而不是一张空卡片。
+            int cardW = 640;
+            Rectangle card = new Rectangle(cx - cardW / 2, hy + 54, cardW, cardH);
+            using (SolidBrush b = new SolidBrush(Ui.Panel)) Ui.FillRound(g, b, card, 11);
+            using (Pen p = new Pen(Ui.Line)) Ui.DrawRound(g, p, card, 11);
+
+            Ui.DrawIcon(g, UiIcon.History, new Rectangle(card.Left + 13, card.Top + 10, 12, 12), Ui.Text3, 1.6f);
+            TextRenderer.DrawText(g, "最近会话", Ui.PxBold(10.5F),
+                new Rectangle(card.Left + 31, card.Top, 160, 33), Ui.Text2,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, "清空记录", Ui.Px(10F),
+                new Rectangle(card.Right - 90, card.Top, 77, 33), Ui.Text3,
+                TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            using (Pen p = new Pen(Ui.Line))
+                g.DrawLine(p, card.Left, card.Top + 33, card.Right, card.Top + 33);
+
+            for (int i = 0; i < rows; i++)
+            {
+                RecentRow row = _recent[i];
+                int y = card.Top + 33 + i * 34;
+                if (i > 0)
+                    using (Pen p = new Pen(Ui.Line))
+                        g.DrawLine(p, card.Left + 13, y, card.Right - 13, y);
+
+                // 协议色圆点，和标签条的圆点是同一套语义。
+                using (SolidBrush db = new SolidBrush(row.Ssh ? Ui.Ssh : Ui.Accent))
+                    g.FillEllipse(db, card.Left + 13, y + 14, 6, 6);
+
+                TextRenderer.DrawText(g, row.Name, Ui.PxBold(11.5F),
+                    new Rectangle(card.Left + 29, y, 124, 34), Ui.Text,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
+                    TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+
+                Font metaFont = Ui.PxMono(10F);
+                int metaW = Math.Min(210, TextRenderer.MeasureText(row.Meta, metaFont).Width);
+                TextRenderer.DrawText(g, row.Meta, metaFont,
+                    new Rectangle(card.Left + 153, y, metaW + 2, 34), Ui.Text3,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
+                    TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+
+                // 协议胶囊紧跟地址，不是固定列（设计稿里地址长短不一，胶囊跟着走）。
+                string proto = row.Ssh ? "SSH" : "RDP";
+                Font protoFont = Ui.PxBold(9F);
+                int protoW = TextRenderer.MeasureText(proto, protoFont).Width + 12;
+                Rectangle pill = new Rectangle(card.Left + 163 + metaW, y + 9, protoW, 16);
+                if (pill.Right < card.Right - 130)
+                {
+                    using (SolidBrush pb = new SolidBrush(row.Ssh ? Ui.SshSoft : Ui.RdpSoft))
+                        Ui.FillRound(g, pb, pill, 4);
+                    TextRenderer.DrawText(g, proto, protoFont, pill,
+                        row.Ssh ? Ui.Ssh : Ui.AccentInk,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                }
+
+                TextRenderer.DrawText(g, row.When, Ui.Px(10F),
+                    new Rectangle(card.Right - 170, y, 157, 34), Ui.Text3,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            }
+        }
+
+        /// <summary>空态卡片的一行：名称、地址、协议、相对时间。</summary>
+        private struct RecentRow
+        {
+            public string Name;
+            public string Meta;
+            public string When;
+            public bool Ssh;
+        }
+
+        private readonly List<RecentRow> _recent = new List<RecentRow>();
+
+        /// <summary>把会话历史 + 台账揉成空态卡片的三行。</summary>
+        private void BuildRecentRows(int count)
+        {
+            _recent.Clear();
+            List<SessionRecord> hist = RecentRows(count);
+            for (int i = 0; i < hist.Count && _recent.Count < count; i++)
+            {
+                SessionRecord r = hist[i];
+                bool ssh = false;
+                if (_store != null)
+                    foreach (ConnectionInfo c in _store.Items)
+                        if (c.Address == r.Address) { ssh = c.IsSsh; break; }
+                _recent.Add(new RecentRow
+                {
+                    Name = string.IsNullOrEmpty(r.Name) ? r.Address : r.Name,
+                    Meta = r.Address,
+                    When = WhenText(r.Ended) + (r.Seconds > 0 ? " · " + SpanText(r.Seconds) : ""),
+                    Ssh = ssh
+                });
+            }
+            // 没历史就从台账顶上取几台，别让卡片空着。
+            if (_store != null)
+                foreach (ConnectionInfo c in _store.Items)
+                {
+                    if (_recent.Count >= count) break;
+                    bool dup = false;
+                    foreach (RecentRow r0 in _recent) if (r0.Meta == c.Address) { dup = true; break; }
+                    if (dup) continue;
+                    _recent.Add(new RecentRow
+                    {
+                        Name = c.Name,
+                        Meta = c.Address,
+                        When = "尚未连接",
+                        Ssh = c.IsSsh
+                    });
+                }
+        }
+
+        private static string WhenText(DateTime t)
+        {
+            DateTime now = DateTime.Now;
+            if (t.Date == now.Date) return "今天 " + t.ToString("HH:mm");
+            if (t.Date == now.Date.AddDays(-1)) return "昨天 " + t.ToString("HH:mm");
+            return t.ToString("MM-dd HH:mm");
+        }
+
+        private static string SpanText(int seconds)
+        {
+            if (seconds < 60) return seconds + " 秒";
+            if (seconds < 3600) return (seconds / 60) + " 分钟";
+            int h = seconds / 3600, m = (seconds % 3600) / 60;
+            return m == 0 ? h + " 小时" : h + " 小时 " + m + " 分";
+        }
+
+        /// <summary>每个地址最近一次会话结束时间，空态卡片右侧的「多久以前」用它。</summary>
+        private void RefreshLastUse()
+        {
+            _lastUse.Clear();
+            try
+            {
+                HistoryBook book = SessionHistory.Load();
+                if (book == null || book.Items == null) return;
+                foreach (SessionRecord r in book.Items)
+                {
+                    if (string.IsNullOrEmpty(r.Address)) continue;
+                    DateTime prev;
+                    if (!_lastUse.TryGetValue(r.Address, out prev) || r.Ended > prev)
+                        _lastUse[r.Address] = r.Ended;
+                }
+            }
+            catch { }
         }
 
         private List<SessionRecord> RecentRows(int count)
@@ -1608,26 +2240,29 @@ namespace RemoteHub
         {
             Ui.ApplyTheme(this);
             this.BackColor = Ui.Border;
-            _btnTheme.Icon = Ui.Dark ? UiIcon.Sun : UiIcon.Moon;
+            _btnTheme.Icon = Ui.Dark ? UiIcon.Moon : UiIcon.Sun;
             _btnTheme.Invalidate();
-            _statusDot = _onlineCount > 0 ? Ui.Success : Ui.TextMuted;
-            foreach (TabPage page in _tabs.TabPages) page.BackColor = Ui.Surface;
+            _statusDot = Ui.Ok;
+            foreach (TabPage page in _tabs.TabPages) page.BackColor = Ui.Bg;
             foreach (Control c in _header.Controls) c.Invalidate();
             foreach (Control c in _toolBar.Controls) c.Invalidate();
             _header.Invalidate();
             _toolBar.Invalidate();
             _statusBar.Invalidate();
             _welcome.Invalidate();
-            _badge.Invalidate();
+            if (_livePill != null) _livePill.Invalidate();
+            if (_segBar != null) _segBar.Invalidate();
+            if (_sideHead != null) _sideHead.Invalidate();
             _searchBox.Invalidate();
-            _quickWrap.BackColor = Ui.Field;
+            _quickWrap.BackColor = Ui.Panel2;
             _quickWrap.Invalidate();
-            _quick.BackColor = Ui.Field;
+            _quick.BackColor = Ui.Panel2;
             _quick.ForeColor = Ui.Text;
             if (_grid != null) _grid.ApplyTheme();
             if (_lock != null) _lock.ApplyTheme();
             _tree.Invalidate();
             _tabs.Invalidate();
+            if (_strip != null) { _strip.BackColor = Ui.Panel; _strip.Invalidate(); }
             LayoutHeader();
             LayoutSidebar();
             SyncFitUi();
@@ -1637,8 +2272,12 @@ namespace RemoteHub
         private void UpdateWelcome()
         {
             bool show = _tabs.TabPages.Count == 0;
+            // 空态：TabControl 的标签带塌成 0 高度，交给 _strip 顶班，保证这一行始终在。
+            if (_strip != null) _strip.Visible = show;
+            if (show) RefreshLastUse();
             _welcome.Visible = show;
             if (show) _welcome.BringToFront();
+            InvalidateStrip();
             LayoutWelcome();
         }
 
@@ -1661,7 +2300,7 @@ namespace RemoteHub
             SortedDictionary<string, bool> groups = new SortedDictionary<string, bool>();
             foreach (ConnectionInfo c in _store.Items)
                 if (!groups.ContainsKey(c.DisplayGroup)) groups[c.DisplayGroup] = true;
-            _sideCount.Text = _store.Items.Count + " 台主机  ·  " + groups.Count + " 个分组";
+            _sideCount.Text = _store.Items.Count + " 台 · " + groups.Count + " 分组";
         }
 
         private void BuildTree(string filter)
@@ -1678,6 +2317,9 @@ namespace RemoteHub
                     string hay = (c.Name + " " + c.Host + " " + c.UserName + " " + c.Group + " " + c.Notes);
                     if (hay.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
                 }
+                // 分段筛选：在线 = 已连接的会话或探测可达；SSH = 协议为终端。
+                if (_segIndex == 1 && ProbeStateOf(c) != ProbeState.Online) continue;
+                if (_segIndex == 2 && !c.IsSsh) continue;
                 string g = c.DisplayGroup;
                 if (!groups.ContainsKey(g)) groups[g] = new List<ConnectionInfo>();
                 groups[g].Add(c);
@@ -2291,7 +2933,13 @@ namespace RemoteHub
                 if (state == 1)
                 {
                     online++;
-                    if (!s.ConnectedAt.HasValue) s.ConnectedAt = DateTime.Now;
+                    if (!s.ConnectedAt.HasValue)
+                    {
+                        s.ConnectedAt = DateTime.Now;
+                        // 连上之后状态栏还挂着「正在连接 …」会让人以为一直在连。
+                        SetStatus("已连接 " + s.Info.Address + " · " +
+                                  s.Host.ClientSize.Width + "×" + s.Host.ClientSize.Height);
+                    }
                     if (s.Veil != null && s.Veil.Visible) s.Veil.Visible = false;
                     // mstscax can enter / leave fullscreen on its own (Ctrl+Alt+Break):
                     // resync the remote resolution on every transition.
@@ -2328,9 +2976,9 @@ namespace RemoteHub
                 foreach (ProbeState st in _probe.Values)
                     if (st == ProbeState.Online) reachable++;
             _probeOnline = reachable;
-            _statusDot = online > 0 ? Ui.Success : Ui.TextMuted;
+            _statusDot = Ui.Ok;
             SetStatusPanes(online, _sessions.Count, _store.Items.Count, reachable, _store.Items.Count);
-            _badge.Invalidate();
+            if (_livePill != null) _livePill.Invalidate();
             _statusBar.Invalidate();
             InvalidateStrip();
             // The tree is NOT redrawn here: this timer runs every 1.5s to watch session
@@ -2472,17 +3120,18 @@ namespace RemoteHub
         private void ShowShortcuts()
         {
             using (InfoDialog d = new InfoDialog("快捷键", "键盘与鼠标操作",
+                "Ctrl + K  命令面板（所有命令 + 主机搜索）\r\n" +
                 "Ctrl + N  新建      Ctrl + F  搜索      Ctrl + W  关闭标签\r\n" +
                 "Ctrl + T  文件共享      F5  刷新列表      F11  全屏\r\n" +
                 "Enter  连接选中主机      Delete  删除选中主机\r\n\r\n" +
                 "画面大小：默认「跟随窗口」，远程分辨率随窗口自动调整；\r\n" +
                 "关闭后按主机配置的分辨率显示（需重连生效）。\r\n\r\n" +
-                @"文件共享：工具栏「传文件」。远程机地址栏输入 \\tsclient\C" + "\r\n" +
+                @"文件共享：顶栏「传文件」。远程机地址栏输入 \\tsclient\C" + "\r\n" +
                 "即可读写本机磁盘；小文件可「放入剪贴板」后到远程 Ctrl+V。\r\n\r\n" +
-                "安全键：工具栏「安全键」向远程发送 Ctrl+Alt+Del；\r\n" +
+                "安全键：命令面板搜「安全键」向远程发送 Ctrl+Alt+Del；\r\n" +
                 "若提示不支持，在远程窗口按 Ctrl+Alt+End 效果相同。\r\n\r\n" +
-                "连接历史：菜单「记录 → 查看连接历史」，记录时长与断开方式。\r\n\r\n" +
-                "注意：会话建立后键盘优先发给远端，请用工具栏或右键菜单操作。\r\n" +
+                "连接历史：命令面板搜「历史」，记录时长与断开方式。\r\n\r\n" +
+                "注意：会话建立后键盘优先发给远端，请用顶栏或右键菜单操作。\r\n" +
                 "全屏状态可用 Ctrl+Alt+Break 退出。"))
                 d.ShowDialog(this);
         }
@@ -2821,9 +3470,100 @@ namespace RemoteHub
             EnterGrid();
         }
 
+        /// <summary>
+        /// 1.11: the menu bar lives here now. Every command that used to sit behind
+        /// 文件 / 编辑 / 视图 / 工具 / 帮助 is one search box away, and the address book
+        /// is searchable in the same list — typing "web" and pressing Enter connects.
+        /// </summary>
+        private void ShowCommandPalette()
+        {
+            // 弹出层而不是模态框：模态会把主窗体禁用，点外面只会「叮」一声，只有 Esc 能关。
+            // 非模态 + 失活即收起，点主窗体、点别的程序、点桌面都能关掉。
+            CommandPalette open = CommandPalette.Current;
+            if (open != null && !open.IsDisposed && open.Visible)
+            {
+                open.Close();
+                return;
+            }
+            // 刚关掉的 300ms 内不再弹：点回触发源时，Click 可能晚于 Deactivate 到达，
+            // 没有这道闸就会出现「点一下关掉又立刻弹出来」。
+            if (CommandPalette.LastClosedTick != 0 &&
+                unchecked(Environment.TickCount - CommandPalette.LastClosedTick) < 300)
+                return;
+
+            CommandPalette dlg = BuildPalette();
+            dlg.FormClosed += delegate { dlg.Dispose(); };
+            dlg.Show(this);
+        }
+
+        /// <summary>Builds the palette without showing it, so preview modes can render it.</summary>
+        internal CommandPalette BuildPalette()
+        {
+            List<CommandPalette.Item> items = new List<CommandPalette.Item>();
+            Action<string, string, string, Action> add = delegate(string g, string t, string k, Action a)
+            {
+                items.Add(new CommandPalette.Item(g, t, "", k, a));
+            };
+
+            add("文件", "新建连接", "Ctrl N", delegate { NewConnection(); });
+            add("文件", "编辑当前主机", "", delegate { EditSelected(); });
+            add("文件", "删除当前主机", "", delegate { DeleteSelected(); });
+            add("文件", "复制一份主机", "", delegate { DuplicateSelected(); });
+            add("文件", "批量导入主机 (CSV)", "", delegate { ImportHosts(); });
+            add("文件", "导出台账 CSV", "", delegate { ExportCsv(); });
+
+            add("连接", "连接选中主机", "Enter", delegate { ConnectSelected(); });
+            add("连接", "断开当前会话", "", delegate { DisconnectCurrent(); });
+            add("连接", "重新连接当前会话", "", delegate { ReconnectCurrent(); });
+            add("连接", "批量连接整个分组", "", delegate { BatchConnectGroup(); });
+            add("连接", "将当前会话保存到台账", "", delegate { SaveCurrentToBook(); });
+
+            add("视图", "切换深色 / 浅色主题", "", delegate { ToggleTheme(); });
+            add("视图", "远程画面跟随窗口", "", delegate { ToggleFit(); });
+            add("视图", "切换全屏", "F11", delegate { ToggleFullScreen(); });
+            add("视图", "多画面宫格", "Ctrl Shift G", delegate { ToggleGrid(); });
+            add("视图", "关闭当前标签", "Ctrl W", delegate { CloseCurrentTab(); });
+            add("视图", "关闭所有标签", "", delegate { CloseAllTabs(); });
+
+            add("工具", "局域网扫描 / 发现主机", "", delegate { ShowLanScan(); });
+            add("工具", "立即重新探测在线状态", "", delegate { StartProbe(true); });
+            add("工具", "文件共享 / 传输", "Ctrl T", delegate { ShowFileTransfer(); });
+            add("工具", "SSH 标签（终端 + 文件同屏）", "", delegate { OpenSshPicker(); });
+            add("工具", "发送 Ctrl Alt Del", "", delegate { SendSecureKey(); });
+            add("工具", "会话截图", "Ctrl Shift S", delegate { CaptureSession(); });
+            add("工具", "刷新台账", "F5", delegate { BuildTree(CleanFilter()); });
+
+            add("安全", "立即锁定台账", "Ctrl Shift L", delegate { LockNow(); });
+            add("安全", "主密码 / 自动锁定", "", delegate { ShowVaultSettings(); });
+
+            add("帮助", "连接历史", "", delegate { ShowHistory(); });
+            add("帮助", "清空连接历史", "", delegate { ClearHistory(); });
+            add("帮助", "环境自检", "", delegate { ShowDiagnostics(); });
+            add("帮助", "快捷键说明", "", delegate { ShowShortcuts(); });
+            add("帮助", "关于 RemoteHub", "", delegate { ShowAbout(); });
+
+            if (_store != null)
+            {
+                foreach (ConnectionInfo c in _store.Items)
+                {
+                    ConnectionInfo host = c;
+                    bool ssh = string.Equals(host.Protocol, "SSH", StringComparison.OrdinalIgnoreCase);
+                    items.Add(new CommandPalette.Item(
+                        ssh ? "SSH 主机" : "RDP 主机",
+                        host.Name + "   " + host.Host,
+                        "",
+                        ssh ? "sftp" : host.Port.ToString(),
+                        delegate { OpenConnection(host.Clone()); }));
+                }
+            }
+
+            return new CommandPalette(items);
+        }
+
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
             if (_lock != null && _lock.Visible) return true;   // locked: swallow every shortcut
+            if (keyData == (Keys.Control | Keys.K)) { ShowCommandPalette(); return true; }
             if (keyData == (Keys.Control | Keys.Shift | Keys.S)) { CaptureSession(); return true; }
             if (keyData == (Keys.Control | Keys.Shift | Keys.L)) { LockNow(); return true; }
             if (keyData == (Keys.Control | Keys.Shift | Keys.G)) { ToggleGrid(); return true; }

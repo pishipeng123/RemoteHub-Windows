@@ -18,8 +18,38 @@ namespace RemoteHub
         private static bool s_quietErrors;
         private static StringBuilder s_testErrors;
 
+        /// <summary>
+        /// Tells the theme what the display DPI really is.
+        ///
+        /// Every measurement in the design is a CSS pixel, but WinForms hands font sizes to
+        /// GDI, which scales them by the display DPI. Neither GetDpiForSystem nor
+        /// GetDeviceCaps reports the truth before a window exists, so create a throwaway
+        /// handle and ask it — otherwise 11.5px glyphs render at 14.4px and every
+        /// text-sized box in the UI comes out a quarter too wide.
+        /// </summary>
+        private static void ProbeDpi()
+        {
+            try
+            {
+                using (Form probe = new Form())
+                {
+                    probe.FormBorderStyle = FormBorderStyle.None;
+                    probe.ShowInTaskbar = false;
+                    probe.StartPosition = FormStartPosition.Manual;
+                    probe.Bounds = new Rectangle(-4000, -4000, 8, 8);
+                    IntPtr h = probe.Handle;
+                    uint dpi = GetDpiForWindow(h);
+                    Ui.ConfigureDpi((int)(dpi > 0 ? dpi : 96));
+                }
+            }
+            catch { Ui.ConfigureDpi(96); }
+        }
+
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr hwnd);
 
         [DllImport("user32.dll")]
         private static extern bool SetCursorPos(int x, int y);
@@ -51,6 +81,7 @@ namespace RemoteHub
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            ProbeDpi();   // after SetCompatibleTextRenderingDefault: it must run before any window exists
 
             Application.ThreadException += delegate(object sender, ThreadExceptionEventArgs e)
             {
@@ -69,6 +100,7 @@ namespace RemoteHub
             bool smoke = false;
             bool layoutTest = false;
             string shotPath = null;
+            string paletteShotPath = null;
             bool shotDialog = false;
             bool shotOpen = false;
             bool shotTransfer = false;
@@ -85,6 +117,7 @@ namespace RemoteHub
             string sshTermShotPath = null;
             string sshFilesShotPath = null;
             int shotWidth = 0;
+            int shotHeight = 0;
             if (args != null)
             {
                 foreach (string a in args)
@@ -123,6 +156,11 @@ namespace RemoteHub
                     {
                         int tmp;
                         if (int.TryParse(a.Substring(8), out tmp) && tmp > 400) shotWidth = tmp;
+                    }
+                    if (a.StartsWith("--shoth=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int tmp;
+                        if (int.TryParse(a.Substring(8), out tmp) && tmp > 300) shotHeight = tmp;
                     }
                     if (a.StartsWith("--shotscan=", StringComparison.OrdinalIgnoreCase))
                     {
@@ -172,6 +210,10 @@ namespace RemoteHub
                         shotPath = a.Substring(11);
                         shotDialog = false;
                         shotOpen = true;
+                    }
+                    else if (a.StartsWith("--shotpalette=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        paletteShotPath = a.Substring(14);
                     }
                     else if (a.StartsWith("--shot=", StringComparison.OrdinalIgnoreCase))
                     {
@@ -255,6 +297,13 @@ namespace RemoteHub
                 Environment.Exit(rc);
             }
 
+            if (!string.IsNullOrEmpty(paletteShotPath))
+            {
+                try { RunPaletteShot(paletteShotPath); }
+                catch (Exception ex) { Log("SHOTPALETTE", ex); }
+                return;
+            }
+
             if (!string.IsNullOrEmpty(sshFilesShotPath))
             {
                 try { RunSshFilesShot(sshFilesShotPath); }
@@ -284,7 +333,7 @@ namespace RemoteHub
                     else if (shotLock || shotGrid) RunMainShot(shotPath, shotGrid);
                     else if (shotTransfer) RunTransferShot(shotPath);
                     else if (shotHistory) RunHistoryShot(shotPath);
-                    else RunScreenshot(shotPath, shotDialog, shotOpen, shotWidth);
+                    else RunScreenshot(shotPath, shotDialog, shotOpen, shotWidth, shotHeight);
                 }
                 catch (Exception ex) { Log("SHOT", ex); }
                 return;
@@ -1270,7 +1319,33 @@ namespace RemoteHub
         /// Hidden preview mode: open the real UI, optionally a dialog, capture the window
         /// to a PNG and exit. Used to verify the visual design on the target machine.
         /// </summary>
-        private static void RunScreenshot(string path, bool withDialog, bool openFirst, int width)
+        /// <summary>Preview-only: render the command palette so it can be eyeballed in a PNG.</summary>
+        private static void RunPaletteShot(string path)
+        {
+            string full = Path.IsPathRooted(path)
+                ? path
+                : Path.Combine(AppDomain.CurrentDomain.BaseDirectory, path);
+            MainForm owner = new MainForm();
+            owner.Shown += delegate
+            {
+                CommandPalette p = owner.BuildPalette();
+                // 截图期间窗口可能被抢焦点，这里必须关掉「失活即收起」，否则会截到空图。
+                p.CloseOnDeactivate = false;
+                p.Show(owner);
+                System.Windows.Forms.Timer t = new System.Windows.Forms.Timer { Interval = 900 };
+                t.Tick += delegate
+                {
+                    t.Stop();
+                    CaptureWindow(full, p);
+                    p.Close();
+                    owner.Close();
+                };
+                t.Start();
+            };
+            Application.Run(owner);
+        }
+
+        private static void RunScreenshot(string path, bool withDialog, bool openFirst, int width, int height)
         {
             string full = Path.IsPathRooted(path)
                 ? path
@@ -1317,13 +1392,14 @@ namespace RemoteHub
                     t.Start();
                     // Resize after the window is already up, so the caption buttons have
                     // to re-anchor the way they do while the user drags the window edge.
-                    if (width > 0)
+                    if (width > 0 || height > 0)
                     {
                         System.Windows.Forms.Timer rt = new System.Windows.Forms.Timer { Interval = 500 };
                         rt.Tick += delegate
                         {
                             rt.Stop();
-                            f.Size = new Size(width, f.Size.Height);
+                            f.Size = new Size(width > 0 ? width : f.Size.Width,
+                                              height > 0 ? height : f.Size.Height);
                         };
                         rt.Start();
                     }

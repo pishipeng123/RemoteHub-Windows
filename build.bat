@@ -44,7 +44,7 @@ echo Building RemoteHub %APPVER% ...
   /r:System.dll /r:System.Core.dll /r:System.Windows.Forms.dll ^
   /r:System.Drawing.dll /r:System.Xml.dll /r:System.Security.dll ^
   /out:RemoteHub.exe ^
-  AssemblyInfo.cs Program.cs UiTheme.cs NetProbe.cs Vault.cs LanScanDialog.cs SessionGrid.cs RdpHost.cs ConnectionStore.cs Dialogs.cs FileTransferDialog.cs SessionHistory.cs SshBackend.cs SshFileManager.cs ConPty.cs VtTerminal.cs SshWorkbench.cs MainForm.cs
+  AssemblyInfo.cs Program.cs UiTheme.cs NetProbe.cs Vault.cs LanScanDialog.cs SessionGrid.cs RdpHost.cs ConnectionStore.cs Dialogs.cs CommandPalette.cs FileTransferDialog.cs SessionHistory.cs SshBackend.cs SshFileManager.cs ConPty.cs VtTerminal.cs SshWorkbench.cs MainForm.cs
 
 if errorlevel 1 (
   echo.

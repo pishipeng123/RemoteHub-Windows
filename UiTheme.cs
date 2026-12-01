@@ -35,10 +35,11 @@ namespace RemoteHub
     {
         None, Plus, Edit, Trash, Play, Stop, Refresh, Expand, Import, Export,
         Close, Search, Folder, Monitor, Moon, Sun, Check, Info, Server, Bolt,
-        Copy, Help, Gear, Logo, Link, Chevron, Shield, Grid, Key, Power, More, Palette
+        Copy, Help, Gear, Logo, Link, Chevron, Shield, Grid, Key, Power, More, Palette, Terminal,
+        Wifi, History, ChevDown, ChevRight, Upload, Download, Square, Server2, ArrowUp
     }
 
-    internal enum RhButtonKind { Primary, Ghost, Danger, Subtle, Chip, Outline }
+    internal enum RhButtonKind { Primary, Ghost, Danger, Subtle, Chip, Outline, Tool, ToolPrimary, Icon }
 
     /// <summary>
     /// Central visual language for RemoteHub. Pure GDI+ so the project still builds with the
@@ -52,7 +53,10 @@ namespace RemoteHub
         /// Windows tool uses near-square corners. The soft pills of web UIs are the single
         /// strongest "this was generated" signal, so they are gone.
         /// </summary>
-        public const int Radius = 3;
+        public const int Radius = 6;
+
+        /// <summary>Window silhouette radius; the design frame is 9px.</summary>
+        public const int WindowRadius = 9;
 
         private static bool _dark;
         private static bool _fit = true;
@@ -113,6 +117,39 @@ namespace RemoteHub
         public static Color TabActive;
         public static Color TabInactive;
         public static Color Shadow;
+        // ---- 1.11 视觉体系新增：协议色 + 单行顶栏 ----
+        /// <summary>RDP 会话的识别色（靛蓝）。标签点、台账徽标、状态栏共用。</summary>
+        public static Color Rdp;
+        public static Color RdpSoft;
+        /// <summary>SSH 会话的识别色（青绿）。</summary>
+        public static Color Ssh;
+        public static Color SshSoft;
+        /// <summary>顶栏底色。与 Surface 有意区分，让 chrome 与会话区分层。</summary>
+        public static Color Header;
+        /// <summary>会话画布顶部悬浮工具条的底色。</summary>
+        public static Color Glass;
+
+        // ---- 设计稿令牌（与 .frame.light / .frame.dark 一一对应） ----
+        /// <summary>窗口画布（会话区背景）。</summary>
+        public static Color Bg;
+        /// <summary>卡片 / 顶栏 / 标签条底色。</summary>
+        public static Color Panel;
+        /// <summary>次级底色：台账、输入框、选中标签、状态区。</summary>
+        public static Color Panel2;
+        /// <summary>悬停底色。</summary>
+        public static Color Hover;
+        /// <summary>1px 分隔线。</summary>
+        public static Color Line;
+        /// <summary>强调的分隔线 / 滚动条 / 虚线框。</summary>
+        public static Color LineStrong;
+        /// <summary>正文第二级（次要标签、图标）。</summary>
+        public static Color Text2;
+        /// <summary>正文第三级（提示、计数、路径）。</summary>
+        public static Color Text3;
+        /// <summary>强调色上的文字色（浅底徽标）。</summary>
+        public static Color AccentInk;
+        public static Color Ok;
+        public static Color Warn;
 
         static Ui()
         {
@@ -310,72 +347,90 @@ namespace RemoteHub
         /// Literal 1.1.3 colour table. The 1.2.0 scheme was rejected, so the classic
         /// indigo/white look is restored verbatim instead of being re-derived from seeds.
         /// </summary>
+        /// <summary>
+        /// The single palette the app ships with. Values are lifted verbatim from the design
+        /// document (设计稿 `.frame.light` / `.frame.dark`), so the running window and the
+        /// mockup resolve to the same colours instead of "roughly similar" ones.
+        /// </summary>
         private static void ApplyClassicPalette()
         {
             if (_dark)
             {
-                Accent = Color.FromArgb(123, 136, 255);
-                AccentHover = Color.FromArgb(146, 157, 255);
-                AccentSoft = Color.FromArgb(37, 43, 69);
-                Sidebar = Color.FromArgb(34, 38, 47);
-                SidebarAlt = Color.FromArgb(34, 38, 47);
-                SidebarText = Color.FromArgb(233, 235, 240);
-                SidebarMuted = Color.FromArgb(139, 147, 163);
-                SidebarHover = Color.FromArgb(42, 48, 59);
-                SidebarSelected = Color.FromArgb(43, 51, 89);
-                TopBar = Color.FromArgb(27, 31, 39);
-                Surface = Color.FromArgb(27, 31, 39);
-                Card = Color.FromArgb(32, 36, 45);
-                CardAlt = Color.FromArgb(34, 38, 47);
-                Border = Color.FromArgb(46, 52, 64);
-                BorderSoft = Color.FromArgb(39, 44, 54);
-                Text = Color.FromArgb(233, 235, 240);
-                TextMuted = Color.FromArgb(139, 147, 163);
-                StatusBar = Color.FromArgb(31, 35, 43);
-                Field = Color.FromArgb(34, 38, 47);
-                Success = Color.FromArgb(61, 220, 132);
-                Warning = Color.FromArgb(251, 191, 36);
-                Danger = Color.FromArgb(248, 113, 113);
-                TabActive = Color.FromArgb(27, 31, 39);
-                TabInactive = Color.FromArgb(34, 38, 47);
-                Shadow = Color.FromArgb(12, 15, 20);
-                SidebarOffline = Color.FromArgb(96, 105, 120);
-                SidebarField = Field;
-                SidebarBorder = Border;
-                SidebarActiveText = Accent;
+                Bg = Color.FromArgb(0x0C, 0x10, 0x15);
+                Panel = Color.FromArgb(0x13, 0x18, 0x20);
+                Panel2 = Color.FromArgb(0x17, 0x1D, 0x26);
+                Hover = Color.FromArgb(0x1C, 0x23, 0x2D);
+                Line = Color.FromArgb(0x23, 0x2B, 0x36);
+                LineStrong = Color.FromArgb(0x2F, 0x39, 0x45);
+                Text = Color.FromArgb(0xE7, 0xEC, 0xF3);
+                Text2 = Color.FromArgb(0xA0, 0xAA, 0xB8);
+                Text3 = Color.FromArgb(0x6C, 0x77, 0x87);
+                Accent = Color.FromArgb(0x7C, 0x93, 0xFF);
+                AccentHover = Color.FromArgb(0x5B, 0x76, 0xF5);
+                AccentInk = Color.FromArgb(0xB3, 0xC1, 0xFF);
+                AccentSoft = Color.FromArgb(0x1A, 0x23, 0x40);
+                Rdp = Accent;
+                RdpSoft = AccentSoft;
+                Ssh = Color.FromArgb(0x3D, 0xD9, 0xC0);
+                SshSoft = Color.FromArgb(0x0F, 0x2C, 0x2A);
+                Ok = Color.FromArgb(0x35, 0xD3, 0x99);
+                Warn = Color.FromArgb(0xF0, 0xB3, 0x54);
+                Danger = Color.FromArgb(0xFF, 0x6B, 0x6B);
+                Success = Ok;
+                Warning = Warn;
+                Shadow = Color.FromArgb(0, 0, 0);
             }
             else
             {
-                Accent = Color.FromArgb(75, 92, 245);
-                AccentHover = Color.FromArgb(58, 74, 224);
-                AccentSoft = Color.FromArgb(238, 240, 255);
-                Sidebar = Color.FromArgb(247, 248, 251);
-                SidebarAlt = Color.FromArgb(247, 248, 251);
-                SidebarText = Color.FromArgb(23, 26, 33);
-                SidebarMuted = Color.FromArgb(121, 129, 143);
-                SidebarHover = Color.FromArgb(238, 240, 246);
-                SidebarSelected = Color.FromArgb(230, 234, 252);
-                TopBar = Color.FromArgb(255, 255, 255);
-                Surface = Color.FromArgb(255, 255, 255);
-                Card = Color.FromArgb(255, 255, 255);
-                CardAlt = Color.FromArgb(247, 248, 251);
-                Border = Color.FromArgb(229, 232, 238);
-                BorderSoft = Color.FromArgb(238, 240, 244);
-                Text = Color.FromArgb(23, 26, 33);
-                TextMuted = Color.FromArgb(121, 129, 143);
-                StatusBar = Color.FromArgb(247, 248, 251);
-                Field = Color.FromArgb(255, 255, 255);
-                Success = Color.FromArgb(34, 197, 94);
-                Warning = Color.FromArgb(217, 119, 6);
-                Danger = Color.FromArgb(239, 68, 68);
-                TabActive = Color.FromArgb(255, 255, 255);
-                TabInactive = Color.FromArgb(247, 248, 251);
-                Shadow = Color.FromArgb(232, 235, 242);
-                SidebarOffline = Color.FromArgb(185, 193, 206);
-                SidebarField = Field;
-                SidebarBorder = Border;
-                SidebarActiveText = Accent;
+                Bg = Color.FromArgb(0xF4, 0xF6, 0xFA);
+                Panel = Color.FromArgb(0xFF, 0xFF, 0xFF);
+                Panel2 = Color.FromArgb(0xF7, 0xF9, 0xFC);
+                Hover = Color.FromArgb(0xEF, 0xF2, 0xF7);
+                Line = Color.FromArgb(0xE4, 0xE9, 0xF0);
+                LineStrong = Color.FromArgb(0xD5, 0xDC, 0xE6);
+                Text = Color.FromArgb(0x0F, 0x17, 0x20);
+                Text2 = Color.FromArgb(0x58, 0x63, 0x74);
+                Text3 = Color.FromArgb(0x8B, 0x95, 0xA5);
+                Accent = Color.FromArgb(0x3F, 0x63, 0xF5);
+                AccentHover = Color.FromArgb(0x27, 0x43, 0xC9);
+                AccentInk = Color.FromArgb(0x2B, 0x48, 0xCE);
+                AccentSoft = Color.FromArgb(0xEB, 0xEF, 0xFF);
+                Rdp = Accent;
+                RdpSoft = AccentSoft;
+                Ssh = Color.FromArgb(0x0D, 0x94, 0x88);
+                SshSoft = Color.FromArgb(0xE3, 0xF5, 0xF2);
+                Ok = Color.FromArgb(0x12, 0x9A, 0x57);
+                Warn = Color.FromArgb(0xC0, 0x76, 0x00);
+                Danger = Color.FromArgb(0xD9, 0x3B, 0x3B);
+                Success = Ok;
+                Warning = Warn;
+                Shadow = Color.FromArgb(15, 23, 32);
             }
+
+            // ---- legacy aliases (kept so the rest of the code keeps compiling) ----
+            Surface = Bg;
+            Card = Panel;
+            CardAlt = Panel2;
+            TopBar = Panel;
+            Header = Panel;
+            StatusBar = Panel;
+            Field = Panel2;
+            Border = Line;
+            BorderSoft = Line;
+            TextMuted = Text2;
+            Sidebar = Panel2;
+            SidebarAlt = Panel2;
+            SidebarText = Text;
+            SidebarMuted = Text3;
+            SidebarHover = Hover;
+            SidebarSelected = AccentSoft;
+            SidebarActiveText = Accent;
+            SidebarOffline = LineStrong;
+            SidebarField = Panel;
+            SidebarBorder = Line;
+            TabActive = Panel2;
+            TabInactive = Panel;
+            Glass = Panel;
         }
 
         private static void ApplyPalette()
@@ -470,9 +525,25 @@ namespace RemoteHub
             Success = _dark ? Color.FromArgb(61, 220, 132) : Color.FromArgb(22, 163, 74);
             Warning = _dark ? Color.FromArgb(251, 191, 36) : Color.FromArgb(217, 119, 6);
             Danger = _dark ? Color.FromArgb(248, 113, 113) : Color.FromArgb(220, 53, 53);
+
+            // Protocol identity colours. RDP follows the accent so a custom scheme keeps
+            // its own voice; SSH stays teal in every scheme because that is the one
+            // convention an operator already has in their fingers.
+            Rdp = _dark ? Mix(A, Color.White, 0.16) : A;
+            Ssh = _dark ? Color.FromArgb(45, 212, 191) : Color.FromArgb(13, 148, 136);
+            RdpSoft = _dark ? Mix(Sidebar, Rdp, 0.24) : Mix(B, Rdp, 0.10);
+            SshSoft = _dark ? Mix(Sidebar, Ssh, 0.22) : Mix(B, Ssh, 0.12);
+            Header = TopBar;
+            Glass = Card;
         }
 
         // ---- fonts -------------------------------------------------------
+        // 设计稿的拉丁文字是 Inter / SF 这类偏窄的无衬线体。微软雅黑的西文部分偏胖，
+        // 同字号下每个标签都能宽出 8%，一路把整条工具条挤变形。Segoe UI 与设计稿的
+        // 字宽最接近；中文由 GDI 的字体链接回落到微软雅黑，观感与设计稿一致。
+        public const string UiFamily = "Segoe UI";
+        public const string CjkFamily = "Microsoft YaHei UI";
+
         // F() returns a cached font for painting only. Never assign it to a Control
         // (controls dispose their fonts, which would invalidate the shared instance).
         public static Font F(float size)
@@ -486,10 +557,22 @@ namespace RemoteHub
             Font f;
             if (!FontCache.TryGetValue(key, out f))
             {
-                f = new Font("Microsoft YaHei UI", size, style, GraphicsUnit.Point);
+                f = MakeUiFont(size, style);
                 FontCache[key] = f;
             }
             return f;
+        }
+
+        private static Font MakeUiFont(float size, FontStyle style)
+        {
+            try
+            {
+                Font f = new Font(UiFamily, size, style, GraphicsUnit.Point);
+                if (f.Name == UiFamily) return f;
+                f.Dispose();
+            }
+            catch { }
+            return new Font(CjkFamily, size, style, GraphicsUnit.Point);
         }
 
         public static Font Mono(float size)
@@ -504,6 +587,135 @@ namespace RemoteHub
             return f;
         }
 
+        /// <summary>
+        /// Design-spec font size, in CSS pixels.
+        ///
+        /// Everything in the mock is measured in pixels; a Point-sized Font is scaled by the
+        /// screen DPI instead, so on a 125% display 11.5px became 14.4px and every
+        /// text-driven box (toolbar buttons, pills, segments) came out 25% too wide. Sizing
+        /// the Font in GraphicsUnit.Pixel pins it to the design grid on any DPI.
+        /// </summary>
+        public static Font Px(float px)
+        {
+            return PixelFont(px, FontStyle.Regular);
+        }
+
+        public static Font PxBold(float px)
+        {
+            return PixelFont(px, FontStyle.Bold);
+        }
+
+        public static Font PxMono(float px)
+        {
+            return MonoPx(px);
+        }
+
+        private static Font PixelFont(float px, FontStyle style)
+        {
+            string key = "px|" + px.ToString("0.##") + "|" + ((int)style).ToString();
+            Font f;
+            if (!FontCache.TryGetValue(key, out f))
+            {
+                // Pixel sizes still go through GDI's DPI mapping, so divide by the scale the
+                // host reports: 11.5 / 1.25 = 9.2px, which GDI renders back at 11.5 physical
+                // pixels — exactly the value the mock uses.
+                float size = px / DesignScale;
+                f = MakePixelFont(size, style);
+                FontCache[key] = f;
+            }
+            return f;
+        }
+
+        private static Font MakePixelFont(float size, FontStyle style)
+        {
+            if (size < 1F) size = 1F;
+            // Always ask for the CJK face directly. Requesting "Segoe UI" and letting GDI do
+            // font linking for the Chinese glyphs made every hanzi ~24% wider than its design
+            // size (11.5px came out as 14.25px), which cascaded into every text-sized box.
+            // YaHei UI carries Latin too, so the mixed strings still render in one pass.
+            try { return new Font(CjkFamily, size, style, GraphicsUnit.Pixel); }
+            catch { return new Font(FontFamily.GenericSansSerif, size, style, GraphicsUnit.Pixel); }
+        }
+
+        /// <summary>
+        /// Exact text advance.
+        ///
+        /// TextRenderer.MeasureText silently adds about 6px of padding per string even when
+        /// NoPadding is requested, which was enough to make every toolbar button 5-7px wider
+        /// than the mock and push the whole row out of alignment. GDI+ typographic metrics
+        /// return the width the design was actually drawn with.
+        /// </summary>
+        /// <summary>
+        /// Text width measured on the graphics that will paint it. Measuring on a desktop DC
+        /// answers in 96 DPI while controls paint at the display DPI, so the two disagreed by
+        /// 20% and buttons ended up narrower than their own labels.
+        /// </summary>
+        public static int MeasureOn(Graphics g, string s, Font f)
+        {
+            if (string.IsNullOrEmpty(s)) return 0;
+            if (g == null) return TextW(s, f);
+            try
+            {
+                return TextRenderer.MeasureText(g, s, f, Size.Empty, TextFormatFlags.NoPadding).Width;
+            }
+            catch { return TextW(s, f); }
+        }
+
+        /// <summary>
+        /// Width that TextRenderer.DrawText will actually consume.
+        ///
+        /// MeasureText pads every string by 6px regardless of NoPadding, and GDI+ metrics
+        /// answer in 96 DPI while the glyphs get grid-fitted at the display DPI — so the
+        /// honest number is GDI's own measurement minus the constant padding.
+        /// </summary>
+        public static int MeasureGdi(string s, Font f)
+        {
+            if (string.IsNullOrEmpty(s)) return 0;
+            int w = TextRenderer.MeasureText(s, f).Width;
+            return Math.Max(1, w - 6);
+        }
+
+        public static int TextW(string s, Font f)
+        {
+            if (string.IsNullOrEmpty(s)) return 0;
+            try
+            {
+                using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
+                    return (int)Math.Ceiling(g.MeasureString(s, f, PointF.Empty,
+                        StringFormat.GenericTypographic).Width);
+            }
+            catch { return TextRenderer.MeasureText(s, f).Width; }
+        }
+
+        private static Font MonoPx(float px)
+        {
+            string key = "monopx|" + px.ToString("0.##");
+            Font f;
+            if (!FontCache.TryGetValue(key, out f))
+            {
+                float size = px / DesignScale;
+                f = new Font("Consolas", size, FontStyle.Regular, GraphicsUnit.Pixel);
+                FontCache[key] = f;
+            }
+            return f;
+        }
+
+        private static float _designScale = 1F;
+
+        /// <summary>Screen DPI relative to the 96 DPI the design was drawn at.</summary>
+        public static float DesignScale
+        {
+            get { return _designScale; }
+        }
+
+        /// <summary>Called once at startup with the real display DPI.</summary>
+        public static void ConfigureDpi(int dpi)
+        {
+            if (dpi < 96) dpi = 96;
+            _designScale = dpi / 96F;
+            FontCache.Clear();
+        }
+
         /// <summary>Fresh font instance, safe to assign to a control.</summary>
         public static Font NewF(float size)
         {
@@ -512,7 +724,7 @@ namespace RemoteHub
 
         public static Font NewF(float size, FontStyle style)
         {
-            return new Font("Microsoft YaHei UI", size, style, GraphicsUnit.Point);
+            return MakeUiFont(size, style);
         }
 
         // ---- geometry ----------------------------------------------------
@@ -536,6 +748,27 @@ namespace RemoteHub
         public static void FillRound(Graphics g, Brush b, Rectangle r, int radius)
         {
             using (GraphicsPath p = RoundPath(r, radius)) g.FillPath(b, p);
+        }
+
+        /// <summary>Bar with square left corners and rounded right ones (selection markers).</summary>
+        public static void FillRoundRight(Graphics g, Brush b, Rectangle r, int radius)
+        {
+            using (GraphicsPath p = new GraphicsPath())
+            {
+                int d = Math.Min(radius * 2, Math.Min(r.Height, r.Width));
+                if (radius <= 0 || d <= 0)
+                {
+                    p.AddRectangle(r);
+                }
+                else
+                {
+                    p.AddArc(r.Right - d, r.Top, d, d, 270, 90);
+                    p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+                    p.AddLine(r.Left, r.Bottom, r.Left, r.Top);
+                    p.CloseFigure();
+                }
+                g.FillPath(b, p);
+            }
         }
 
         public static void DrawRound(Graphics g, Pen pen, Rectangle r, int radius)
@@ -599,33 +832,48 @@ namespace RemoteHub
         }
 
         /// <summary>
-        /// Clips a panel to a rounded shape so its square background can never peek out
-        /// past the rounded border (the classic "rounded box with square corners" artefact).
-        /// The clip radius is one pixel smaller than the painted radius, which keeps the
-        /// anti-aliased stroke of the border visible all the way round.
+        /// Clips a panel to the exact rounded frame it paints.
+        ///
+        /// The old version clipped with <c>radius - 1</c>, which left a one-pixel square
+        /// sliver of the panel's own BackColor peeking out at each corner — the
+        /// "rounded box with a square shadow" artefact. The clip now uses the very same
+        /// radius as the painted fill, so the corners are clean.
         /// </summary>
         public static void RoundRegion(Control c, int radius)
         {
             if (c == null) return;
-            if (c.Width <= 0 || c.Height <= 0) return;
-            if (radius <= 0)
-            {
-                Region old0 = c.Region;
-                c.Region = null;
-                if (old0 != null) old0.Dispose();
-                return;
-            }
-            int r = Math.Max(1, radius - 1);
-            int d = r * 2;
-            if (d >= c.Width || d >= c.Height)
+            Region old = c.Region;
+            if (radius <= 0 || c.Width <= 0 || c.Height <= 0 || radius * 2 > c.Width || radius * 2 > c.Height)
             {
                 c.Region = null;
+                if (old != null) old.Dispose();
                 return;
             }
-            using (GraphicsPath p = RoundPath(new Rectangle(0, 0, c.Width, c.Height), r))
+            using (GraphicsPath p = RoundPath(new Rectangle(0, 0, c.Width, c.Height), radius))
             {
-                Region old = c.Region;
                 c.Region = new Region(p);
+                if (old != null) old.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// Rounded window silhouette. Uses a Region because Win10 has no DWM corner API;
+        /// the caller must also turn off CS_DROPSHADOW, otherwise the system paints a square
+        /// shadow behind the rounded frame and the corners look doubly wrong.
+        /// </summary>
+        public static void RoundWindow(Form f, int radius)
+        {
+            if (f == null || f.Width <= 0 || f.Height <= 0) return;
+            Region old = f.Region;
+            if (radius <= 0 || f.WindowState == FormWindowState.Maximized)
+            {
+                f.Region = null;
+                if (old != null) old.Dispose();
+                return;
+            }
+            using (GraphicsPath p = RoundPath(new Rectangle(0, 0, f.Width, f.Height), radius))
+            {
+                f.Region = new Region(p);
                 if (old != null) old.Dispose();
             }
         }
@@ -757,6 +1005,56 @@ namespace RemoteHub
                         g.DrawRectangle(p, 3, 4, 18, 13);
                         g.DrawLine(p, 8, 21, 16, 21);
                         g.DrawLine(p, 12, 17, 12, 21);
+                        break;
+                    case UiIcon.Terminal:
+                        // 终端窗口：圆角外框 + ">" 提示符 + 一个光标短线。
+                        DrawRound(g, p, new Rectangle(3, 4, 18, 16), 3);
+                        g.DrawLines(p, new PointF[] { new PointF(7.5f, 9.5f), new PointF(10.5f, 12f), new PointF(7.5f, 14.5f) });
+                        g.DrawLine(p, 12.5f, 15.5f, 17, 15.5f);
+                        break;
+                    case UiIcon.Wifi:
+                        // 三段同心弧 + 底部圆点：扫描网段的通用符号。
+                        g.DrawArc(p, new RectangleF(2.5f, 3.5f, 19, 19), 205, 130);
+                        g.DrawArc(p, new RectangleF(6.5f, 7.5f, 11, 11), 205, 130);
+                        g.DrawArc(p, new RectangleF(9.8f, 10.8f, 4.4f, 4.4f), 205, 130);
+                        g.FillEllipse(b, 10.4f, 17.2f, 3.2f, 3.2f);
+                        break;
+                    case UiIcon.History:
+                        g.DrawEllipse(p, 3.5f, 3.5f, 17, 17);
+                        g.DrawLine(p, 12, 7.5f, 12, 12.5f);
+                        g.DrawLine(p, 12, 12.5f, 15.5f, 14.5f);
+                        break;
+                    case UiIcon.ChevDown:
+                        g.DrawLines(p, new PointF[] { new PointF(6, 9), new PointF(12, 15), new PointF(18, 9) });
+                        break;
+                    case UiIcon.ChevRight:
+                        g.DrawLines(p, new PointF[] { new PointF(9, 6), new PointF(15, 12), new PointF(9, 18) });
+                        break;
+                    case UiIcon.Upload:
+                        g.DrawLine(p, 12, 20, 12, 6);
+                        g.DrawLine(p, 6, 11.5f, 12, 5.5f);
+                        g.DrawLine(p, 18, 11.5f, 12, 5.5f);
+                        g.DrawLine(p, 4, 21, 20, 21);
+                        break;
+                    case UiIcon.Download:
+                        g.DrawLine(p, 12, 4, 12, 18);
+                        g.DrawLine(p, 6, 12.5f, 12, 18.5f);
+                        g.DrawLine(p, 18, 12.5f, 12, 18.5f);
+                        g.DrawLine(p, 4, 21, 20, 21);
+                        break;
+                    case UiIcon.ArrowUp:
+                        g.DrawLine(p, 12, 19, 12, 5);
+                        g.DrawLine(p, 6, 11, 12, 5);
+                        g.DrawLine(p, 18, 11, 12, 5);
+                        break;
+                    case UiIcon.Square:
+                        DrawRound(g, p, new Rectangle(4, 4, 16, 16), 3);
+                        break;
+                    case UiIcon.Server2:
+                        g.DrawRectangle(p, 3, 4, 18, 7);
+                        g.DrawRectangle(p, 3, 13, 18, 7);
+                        g.DrawLine(p, 7, 7.5f, 17, 7.5f);
+                        g.DrawLine(p, 7, 16.5f, 17, 16.5f);
                         break;
                     case UiIcon.Moon:
                         // Crescent: a disc with a second disc cut out of it. The inner
@@ -1060,7 +1358,9 @@ namespace RemoteHub
             {
                 case "sidebar": c.BackColor = Sidebar; c.ForeColor = SidebarMuted; break;
                 case "sidehead": c.BackColor = SidebarAlt; break;
-                case "topbar": c.BackColor = TopBar; break;
+                case "topbar": c.BackColor = Header; break;
+                case "header": c.BackColor = Header; break;
+                case "glass": c.BackColor = Glass; break;
                 case "toolbar": c.BackColor = Card; break;
                 case "status": c.BackColor = StatusBar; break;
                 case "card": c.BackColor = Card; break;
@@ -1133,6 +1433,56 @@ namespace RemoteHub
             // Clear with the nearest *solid* ancestor background. Using Color.Transparent here
             // paints black on a window surface and leaves square black corners around the radius.
             g.Clear(Ui.ResolveBackColor(this));
+
+            // Toolbar buttons from the design spec: 30px tall, 7px radius, icon 14 + 6 gap,
+            // label 11.5px, left aligned with a 10px inset. The generic path below centres
+            // icon + text, which is what a dialog button wants but not a toolbar.
+            if (_kind == RhButtonKind.Tool || _kind == RhButtonKind.ToolPrimary)
+            {
+                bool hot = _hover && Enabled;
+                Color tbg = _kind == RhButtonKind.ToolPrimary
+                    ? (hot || _down ? Ui.AccentHover : Ui.Accent)
+                    : (hot || _down ? Ui.Hover : Color.Transparent);
+                Color tfg = _kind == RhButtonKind.ToolPrimary
+                    ? Color.White
+                    : (hot || _down ? Ui.Text : Ui.Text2);
+                if (!Enabled) tfg = Ui.Text3;
+                Rectangle tr = new Rectangle(0, 0, Width - 1, Height - 1);
+                if (tbg != Color.Transparent)
+                    using (SolidBrush sb = new SolidBrush(tbg)) Ui.FillRound(g, sb, tr, 7);
+
+                int iw = 14;
+                int tgap = 6;
+                int tw = Text.Length == 0 ? 0 : Ui.MeasureGdi(Text, Ui.Px(11.5F));
+                int ttotal = (Icon != UiIcon.None ? iw : 0) + (tw > 0 && Icon != UiIcon.None ? tgap : 0) + tw;
+                // 设计稿 .tbtn{padding:0 10px}：图标永远从左边 10px 起，靠左不靠中。
+                int tx = 10;
+                if (Icon != UiIcon.None)
+                {
+                    Ui.DrawIcon(g, Icon, new Rectangle(tx, Height / 2 - iw / 2, iw, iw), tfg, 1.6f);
+                    tx += iw + tgap;
+                }
+                if (tw > 0)
+                    TextRenderer.DrawText(g, Text, Ui.Px(11.5F),
+                        new Rectangle(tx, 0, Math.Max(1, Width - tx - 4), Height), tfg,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
+                        TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+                return;
+            }
+
+            // Square icon button (30x30): no frame until hovered.
+            if (_kind == RhButtonKind.Icon)
+            {
+                bool hot = _hover && Enabled;
+                if (hot || _down)
+                    using (SolidBrush sb = new SolidBrush(Ui.Hover))
+                        Ui.FillRound(g, sb, new Rectangle(0, 0, Width - 1, Height - 1), 7);
+                int s = Math.Min(16, Math.Min(Width, Height) - 8);
+                Ui.DrawIcon(g, Icon,
+                    new Rectangle((Width - s) / 2, (Height - s) / 2, s, s),
+                    hot ? Ui.Text : Ui.Text2, 1.6f);
+                return;
+            }
 
             int radius = Ui.Radius;
             Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
@@ -1796,6 +2146,112 @@ namespace RemoteHub
             Rectangle r = new Rectangle(4, 3, 16, 16);
             using (SolidBrush b = new SolidBrush(Ui.AccentSoft)) Ui.FillRound(e.Graphics, b, r, 4);
             Ui.DrawIcon(e.Graphics, UiIcon.Check, new Rectangle(6, 5, 12, 12), Ui.Accent, 2.4f);
+        }
+    }
+
+    /// <summary>
+    /// 1.11 的协议选择器：两张并排的卡片，取代原来的下拉框。
+    /// 下拉框的毛病是"选错了才知道"——协议决定端口、认证方式和后面的整块表单，
+    /// 摆成两张卡片就能在点之前看清"这是远程桌面还是终端"。
+    /// 控件只负责画和选中，语义仍是 0 = RDP、1 = SSH，调用方用 SelectedIndex。
+    /// </summary>
+    internal sealed class ProtoCards : Control
+    {
+        private int _index;
+        private int _hover = -1;
+
+        public event EventHandler ValueChanged;
+
+        public ProtoCards()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.SupportsTransparentBackColor, true);
+            Height = 28;
+            Cursor = Cursors.Hand;
+            TabStop = false;
+        }
+
+        public int SelectedIndex
+        {
+            get { return _index; }
+            set
+            {
+                int v = value < 0 ? 0 : (value > 1 ? 1 : value);
+                if (v == _index) return;
+                _index = v;
+                Invalidate();
+                if (ValueChanged != null) ValueChanged(this, EventArgs.Empty);
+            }
+        }
+
+        private Rectangle Segment(int i)
+        {
+            int gap = 8;
+            int w = Math.Max(40, (Width - gap) / 2);
+            return new Rectangle(i == 0 ? 0 : w + gap, 0, w, Height - 1);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            int h = Segment(0).Contains(e.Location) ? 0 : (Segment(1).Contains(e.Location) ? 1 : -1);
+            if (h != _hover) { _hover = h; Invalidate(); }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            if (_hover != -1) { _hover = -1; Invalidate(); }
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                if (Segment(0).Contains(e.Location)) SelectedIndex = 0;
+                else if (Segment(1).Contains(e.Location)) SelectedIndex = 1;
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            g.Clear(Ui.ResolveBackColor(this));
+
+            DrawCard(g, 0, Ui.Rdp, Ui.RdpSoft, UiIcon.Monitor, "RDP", "远程桌面");
+            DrawCard(g, 1, Ui.Ssh, Ui.SshSoft, UiIcon.Terminal, "SSH", "终端 / 文件");
+        }
+
+        private void DrawCard(Graphics g, int i, Color tint, Color soft, UiIcon icon, string title, string sub)
+        {
+            Rectangle r = Segment(i);
+            bool on = _index == i;
+            bool hot = _hover == i && !on;
+
+            using (SolidBrush b = new SolidBrush(on ? soft : (hot ? Ui.CardAlt : Ui.Card)))
+                Ui.FillRound(g, b, r, Ui.Radius);
+            using (Pen p = new Pen(on ? tint : (hot ? Ui.Border : Ui.BorderSoft)))
+                Ui.DrawRound(g, p, r, Ui.Radius);
+
+            Color fg = on ? tint : Ui.TextMuted;
+            Ui.DrawIcon(g, icon, new Rectangle(r.Left + 10, r.Top + (r.Height - 15) / 2, 15, 15), fg, 1.7f);
+
+            Font tf = Ui.F(9F, FontStyle.Bold);
+            int tw = TextRenderer.MeasureText(title, tf).Width;
+            TextRenderer.DrawText(g, title, tf,
+                new Rectangle(r.Left + 31, r.Top, tw + 2, r.Height),
+                on ? Ui.Text : Ui.TextMuted,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+
+            TextRenderer.DrawText(g, sub, Ui.F(8.5F),
+                new Rectangle(r.Left + 31 + tw + 6, r.Top, Math.Max(10, r.Width - tw - 44), r.Height),
+                on ? fg : Ui.TextMuted,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
+                TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
         }
     }
 }

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace RemoteHub
@@ -11,6 +12,20 @@ namespace RemoteHub
     /// <summary>Shared dialog chrome: header, rounded cards, bordered input fields, footer.</summary>
     internal static class Dlg
     {
+        // 深色模式下对话框的标题栏也要跟着变深，否则一个白条压在整个深色窗口上。
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+        private static void ApplyCaptionTheme(Form f)
+        {
+            try
+            {
+                int dark = Ui.Dark ? 1 : 0;
+                DwmSetWindowAttribute(f.Handle, 20, ref dark, sizeof(int));   // DWMWA_USE_IMMERSIVE_DARK_MODE
+            }
+            catch { }
+        }
+
         public static void Init(Form f, int w, int h, string caption)
         {
             f.Text = caption;
@@ -23,6 +38,7 @@ namespace RemoteHub
             f.Font = Ui.NewF(9F);
             f.BackColor = Ui.CardAlt;
             f.ForeColor = Ui.Text;
+            f.HandleCreated += delegate { ApplyCaptionTheme(f); };
             try { f.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
             catch { }
         }
@@ -207,6 +223,9 @@ namespace RemoteHub
         private readonly RhCheck _shareDrives = new RhCheck();
         private readonly RhCheck _shareClipboard = new RhCheck();
         private readonly RhSelect _protocol = new RhSelect();
+        // 1.11: 协议改成两张卡片。_protocol 仍是数据源（索引 0=RDP、1=SSH），
+        // 卡片只是它的一个可视化外观，两者双向同步。
+        private readonly ProtoCards _protoCards = new ProtoCards();
         private readonly TextBox _keyFile = new TextBox();
         private readonly TextBox _remotePath = new TextBox();
         private Panel _displayCard, _advancedCard, _sshCard;
@@ -238,9 +257,15 @@ namespace RemoteHub
             _protocol.SetItems("RDP（Windows 远程桌面）", "SSH（Linux 终端 / 文件）");
             _protocol.SelectedIndex = 0;
             _protocol.ValueChanged += delegate { SyncProtocol(); };
+            _protoCards.ValueChanged += delegate
+            {
+                _protocol.SelectedIndex = _protoCards.SelectedIndex;
+                SyncProtocol();
+            };
             _port.ValueChanged += delegate { if (!_suppressPort) _portTouched = true; };
 
-            Dlg.AddRow(basic, 34, "协议", Dlg.Wrap(_protocol, 28), 392);
+            Dlg.AddRow(basic, 34, "协议", _protoCards, 392);   // 1.11 卡片式协议选择
+            _protocol.Visible = false;
             Dlg.AddRow(basic, 64, "名称", Dlg.Wrap(_name, 28), 392);
             Dlg.AddRow(basic, 94, "分组", Dlg.Wrap(_group, 28), 392);
             Dlg.AddRow(basic, 124, "主机 / IP", Dlg.Wrap(_host, 28), 392);
@@ -409,6 +434,7 @@ namespace RemoteHub
             _group.Value = source.Group;
             _host.Text = source.Host;
             _protocol.SelectedIndex = source.IsSsh ? 1 : 0;
+            _protoCards.SelectedIndex = source.IsSsh ? 1 : 0;
             _port.Value = source.Port > 0 ? source.Port : ConnectionInfo.DefaultPortFor(source.Protocol);
             _user.Text = source.UserName;
             _password.Text = source.Password;
