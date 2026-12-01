@@ -20,8 +20,8 @@
 
 | 包 | 大小 | 说明 |
 | --- | --- | --- |
-| [**RemoteHub-1.10.1-Setup.exe**](https://github.com/pishipeng123/RemoteHub-Windows/releases/download/v1.10.1/RemoteHub-1.10.1-Setup.exe) | 2.1 MB | 安装版：开始菜单、桌面快捷方式、可选开机自启、「应用和功能」中可卸载 |
-| [**RemoteHub-1.10.1-Portable.zip**](https://github.com/pishipeng123/RemoteHub-Windows/releases/download/v1.10.1/RemoteHub-1.10.1-Portable.zip) | 151 KB | 绿色版：解压即用，不写注册表、不装服务，整个目录可拷到 U 盘 |
+| [**RemoteHub-1.11.6-Setup.exe**](https://github.com/pishipeng123/RemoteHub-Windows/releases/download/v1.11.6/RemoteHub-1.11.6-Setup.exe) | 2.1 MB | 安装版：开始菜单、桌面快捷方式、可选开机自启、「应用和功能」中可卸载 |
+| [**RemoteHub-1.11.6-Portable.zip**](https://github.com/pishipeng123/RemoteHub-Windows/releases/download/v1.11.6/RemoteHub-1.11.6-Portable.zip) | 166 KB | 绿色版：解压即用，不写注册表、不装服务，整个目录可拷到 U 盘 |
 
 需要其他版本见 [Releases 页面](https://github.com/pishipeng123/RemoteHub-Windows/releases)。
 
@@ -304,7 +304,7 @@ RemoteHub-Windows/
 
 ## 版本历史
 
-见 [`CHANGELOG.md`](CHANGELOG.md)。上方下载链接对应最新发布的 **1.10.1**（SSH / Linux 文件管理 + 内嵌 SSH 终端 + 终端与文件列表同屏 + 文件列表密码认证 + 常驻会话提速 + 子目录跟随修复 + SSH 与远程桌面合并到同一窗口标签 + **SSH 标签默认把文件列表放到终端下方**）。
+见 [`CHANGELOG.md`](CHANGELOG.md)。上方下载链接对应最新发布的 **1.11.6**（界面按设计稿重做：两行顶栏 + 协议配色 + 命令面板 + 空态「最近会话」，并修掉远程会话被状态栏压住、命令面板点外部不关闭、列表重影、筛选胶囊数字贴边等问题）。
 
 ## 参与贡献
 
